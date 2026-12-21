@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS media_title_idx ON media(title COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS crawl_sources(id INTEGER PRIMARY KEY,url TEXT NOT NULL UNIQUE,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT);
 CREATE TABLE IF NOT EXISTS crawl_jobs(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','completed','failed')),attempts INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT);
 CREATE INDEX IF NOT EXISTS crawl_jobs_status_idx ON crawl_jobs(status,id);
-CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',site_name TEXT NOT NULL DEFAULT '',author TEXT NOT NULL DEFAULT '',published_at TEXT,duration_seconds REAL,keywords TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
 """
@@ -28,6 +28,19 @@ def initialize_db(path: Path):
     with sqlite3.connect(path) as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
+        # Forward-compatible migration for databases created by earlier V6 builds.
+        columns = {row[1] for row in con.execute("PRAGMA table_info(catalogue_pages)")}
+        migrations = {
+            "site_name": "TEXT NOT NULL DEFAULT ''",
+            "author": "TEXT NOT NULL DEFAULT ''",
+            "published_at": "TEXT",
+            "duration_seconds": "REAL",
+            "keywords": "TEXT NOT NULL DEFAULT ''",
+            "language": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, declaration in migrations.items():
+            if name not in columns:
+                con.execute(f"ALTER TABLE catalogue_pages ADD COLUMN {name} {declaration}")
 
 def find_vlc(configured="auto"):
     candidates = []
@@ -154,7 +167,7 @@ def create_app(cfg, root: Path, db_path: Path):
         if source in ("all", "web", "video", "news"):
             with db() as con:
                 pages = con.execute(
-                    "SELECT id,url,title,description,thumbnail,media_type,provider FROM catalogue_pages "
+                    "SELECT id,url,title,description,thumbnail,media_type,provider,site_name,author,published_at,duration_seconds,keywords,language FROM catalogue_pages "
                     "WHERE title LIKE ? OR description LIKE ? ORDER BY last_crawled DESC LIMIT ?",
                     ("%" + q + "%", "%" + q + "%", limit),
                 ).fetchall()
@@ -164,6 +177,9 @@ def create_app(cfg, root: Path, db_path: Path):
                         "source": page["provider"] or "Crawled catalogue",
                         "kind": "video" if "video" in (page["media_type"] or "").lower() else "web",
                         "provider": "catalogue", "thumbnail": page["thumbnail"],
+                        "site_name": page["site_name"], "author": page["author"],
+                        "published_at": page["published_at"], "duration": page["duration_seconds"],
+                        "keywords": page["keywords"], "language": page["language"],
                         "web_url": page["url"], "description": page["description"],
                         "playable": False, "playback_method": "external", "catalogue_id": page["id"],
                     })
