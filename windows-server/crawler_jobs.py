@@ -222,6 +222,14 @@ def enqueue_url(db_path: Path, url: str, source_id: int | None = None,
     try:
         con.execute("PRAGMA busy_timeout=15000")
         con.execute("PRAGMA foreign_keys=ON")
+        if source_id is not None:
+            active = con.execute(
+                "SELECT id FROM crawl_jobs WHERE source_id=? AND url=? "
+                "AND status IN ('pending','running') ORDER BY id LIMIT 1",
+                (source_id, normalized),
+            ).fetchone()
+            if active:
+                return int(active[0])
         cur = con.execute(
             "INSERT INTO crawl_jobs(url,source_id,depth,status,attempts,max_attempts) "
             "VALUES(?,?,?,'pending',0,?)",
