@@ -123,6 +123,24 @@ def create_app(cfg, root: Path, db_path: Path):
                                      "youtube_enabled": bool(cfg.get("search", {}).get("online_youtube_enabled", True)),
                                      "media_roots_count": len(roots)}}
 
+    @api.get("/api/library/items")
+    def library_items(limit: int = 100, offset: int = 0):
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        with db() as con:
+            rows = con.execute(
+                "SELECT id,title,size,mtime,thumbnail,indexed_at FROM media ORDER BY indexed_at DESC,id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["kind"] = "local"
+            item["path_id"] = item["id"]
+            item["thumbnail"] = ("/api/thumbnails/" + item["thumbnail"]) if item.get("thumbnail") else None
+            items.append(item)
+        return {"ok": True, "data": {"items": items}}
+
     @api.post("/api/library/scan")
     def scan():
         if not roots:
