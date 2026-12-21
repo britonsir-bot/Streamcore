@@ -14,7 +14,8 @@ class MediaApiTests(unittest.TestCase):
             db = root / "data" / "test.db"
             initialize_db(db)
             cfg = {"paths": {"media_roots": [str(media_root)], "thumbnails": "thumbs"},
-                   "search": {"online_youtube_enabled": False}}
+                   "search": {"online_youtube_enabled": False, "web_search_enabled": False},
+                   "crawler": {"enabled": True, "worker_enabled": False}}
             client = TestClient(create_app(cfg, root, db))
             scan = client.post("/api/library/scan")
             self.assertEqual(scan.status_code, 200)
@@ -28,6 +29,9 @@ class MediaApiTests(unittest.TestCase):
             self.assertEqual(part.headers["content-range"], "bytes 4-7/16")
             suffix = client.get(f"/api/media/{media_id}/file", headers={"Range": "bytes=-4"})
             self.assertEqual(suffix.content, b"cdef")
+            self.assertEqual(client.get("/api/crawler/jobs").status_code, 200)
+            self.assertEqual(client.get("/api/crawler/sources").json()["data"]["sources"], [])
+            self.assertEqual(client.get("/api/catalogue").json()["data"]["items"], [])
 
 if __name__ == "__main__":
     unittest.main()
