@@ -1,5 +1,6 @@
 from __future__ import annotations
 import hashlib, json, mimetypes, shutil, sqlite3, subprocess
+from contextlib import contextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
@@ -37,10 +38,15 @@ def create_app(cfg, root: Path, db_path: Path):
     thumbs.mkdir(parents=True, exist_ok=True)
     ffmpeg = shutil.which("ffmpeg")
 
+    @contextmanager
     def db():
         con = sqlite3.connect(db_path)
         con.row_factory = sqlite3.Row
-        return con
+        try:
+            with con:
+                yield con
+        finally:
+            con.close()
 
     def safe_media_path(raw):
         path = Path(raw).resolve()
