@@ -29,14 +29,14 @@ StreamCore V6 uses an in-process Windows metasearch layer. It does not require D
 - **Provider health:** `GET /api/providers` reports configured discovery providers.
 
 Crawler API:
-- `POST /api/crawler/sources` with JSON `{"url":"https://example.org","label":"Example source"}` registers a source and queues its first metadata fetch.
+- `POST /api/crawler/sources` with JSON `{"url":"https://example.org","label":"Example source","max_depth":2,"max_pages":200,"max_links_per_page":40,"recrawl_interval_hours":24}` registers a source and queues its first metadata fetch. Policy fields are optional and fall back to crawler config defaults.
 - `GET /api/crawler/sources` lists registered sources.
 - `POST /api/crawler/jobs` with JSON `{"url":"https://example.org/article"}` queues a one-off URL.
 - `GET /api/crawler/jobs?status=pending` lists queued work; supported states are pending, running, completed and failed.
 - `GET /api/catalogue?q=documentary` searches persistent crawled metadata.
 - `GET /api/catalogue/{id}` returns one catalogue record.
 
-The worker is single-threaded and SQLite-backed. It resumes pending jobs after restart, recovers stale running jobs, retries failed jobs up to the configured attempt count, and upserts records by canonical URL. Configure `crawler.worker_enabled`, `poll_seconds`, `max_attempts` and `max_pending_jobs` in `config.yaml`.
+The worker is single-threaded and SQLite-backed. It resumes pending jobs after restart, recovers stale running jobs, retries failed jobs up to the configured attempt count, and upserts records by canonical URL. A registered source is restricted to its original scheme/host/port; external links, non-HTTP schemes and fragment-only duplicates are not enqueued. The crawler does not execute JavaScript, download media, follow redirects or bypass site access controls. Crawl depth is bounded to 0–8, per-source page count to 1–10,000, links per page to 0–200, and recrawl interval to 1–8,760 hours. Configure defaults with `crawler.max_depth`, `max_pages_per_source`, `max_links_per_page` and `recrawl_interval_hours`; source-level values override defaults. Scheduled recrawls revisit each enabled source root and refresh the metadata catalogue.
 
 Search examples:
 - `GET /api/search?q=space+documentary&source=all`
@@ -50,4 +50,4 @@ The crawler accepts only public HTTP/HTTPS URLs on standard ports, blocks non-pu
 Install the new dependencies by rerunning `run.ps1` after updating the branch, or manually install `requirements.txt`.
 
 ## Current development status
-This is an integration baseline, not a claim that all V6 requirements are complete. Secure authentication and pairing, HTTP byte-range streaming hardening, transcoding, full VLC transport controls, scheduled recurring recrawls and crawl-depth expansion, local artwork caching, Android remote playback and automated Windows packaging remain to be completed and tested.
+This is an integration baseline, not a claim that all V6 requirements are complete. Secure authentication and pairing, HTTP byte-range streaming hardening, transcoding, full VLC transport controls, local artwork caching, Android remote playback and automated Windows packaging remain to be completed and tested. The recursive crawler and scheduled source refresh are implemented in this milestone but still require passing CI and runtime testing against representative sites before production use.
