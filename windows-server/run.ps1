@@ -1,10 +1,13 @@
 $ErrorActionPreference = "Stop"
 Set-Location -LiteralPath $PSScriptRoot
-if (-not (Test-Path ".venv\\Scripts\\python.exe")) {
-  py -3.12 -m venv .venv
-  & ".venv\\Scripts\\python.exe" -m pip install --upgrade pip
-  & ".venv\\Scripts\\python.exe" -m pip install -r requirements.txt
+$python = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+if (-not (Test-Path $python)) {
+  py -3.12 -m venv (Join-Path $PSScriptRoot ".venv")
+  & $python -m pip install --upgrade pip
+  & $python -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")
 }
-if (-not (Test-Path "config.yaml")) { Copy-Item "config.example.yaml" "config.yaml" }
-& ".venv\\Scripts\\python.exe" main.py
+if (-not (Test-Path (Join-Path $PSScriptRoot "config.yaml"))) {
+  Copy-Item (Join-Path $PSScriptRoot "config.example.yaml") (Join-Path $PSScriptRoot "config.yaml")
+}
+& $python (Join-Path $PSScriptRoot "main.py")
 exit $LASTEXITCODE
