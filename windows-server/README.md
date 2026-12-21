@@ -23,7 +23,7 @@ StreamCore V6 uses an in-process Windows metasearch layer. It does not require D
 - **YouTube adapter:** optional yt-dlp metadata discovery, isolated from the general search layer.
 - **Local library:** SQLite catalogue results remain available when external providers fail.
 - **Unified results:** normalized title, provider, source URL, description, thumbnail, content type and playback method.
-- **Metadata crawler:** persistent SQLite source registry, background job queue, retry tracking and metadata catalogue. It extracts page title, description, Open Graph artwork and canonical URL from public HTML pages; it does not download media.
+- **Metadata crawler:** persistent SQLite source registry, background job queue, retry tracking and metadata catalogue. It extracts title, description, Open Graph artwork, canonical URL, publisher/site name, author, publication date, duration, keywords and language from public HTML pages; it does not download media.
 - **Catalogue persistence:** crawled pages remain searchable across restarts and appear in unified web search.
 - **Queue controls:** add sources, enqueue one-off URLs, inspect job state and browse the saved catalogue.
 - **Provider health:** `GET /api/providers` reports configured discovery providers.
@@ -50,4 +50,4 @@ The crawler accepts only public HTTP/HTTPS URLs on standard ports, blocks non-pu
 Install the new dependencies by rerunning `run.ps1` after updating the branch, or manually install `requirements.txt`.
 
 ## Current development status
-This is an integration baseline, not a claim that all V6 requirements are complete. Authentication, HTTP byte-range streaming, transcoding, full VLC transport controls, automatic recurring recrawls and crawl-depth expansion, thumbnail caching, Android remote playback and automated Windows packaging remain to be completed and tested.
+This is an integration baseline, not a claim that all V6 requirements are complete. Secure authentication and pairing, HTTP byte-range streaming hardening, transcoding, full VLC transport controls, scheduled recurring recrawls and crawl-depth expansion, local artwork caching, Android remote playback and automated Windows packaging remain to be completed and tested.
