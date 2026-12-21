@@ -64,10 +64,10 @@ class MainWindow(QMainWindow):
         l.addStretch(); return w
     def _search_page(self):
         w=QWidget(); l=QVBoxLayout(w); top=QHBoxLayout()
-        self.query=QLineEdit(); self.query.setPlaceholderText("Search your library and YouTube…")
-        self.source=QComboBox(); self.source.addItems(["All sources","Local library","YouTube"])
-        b=QPushButton("Search"); b.clicked.connect(lambda:self._run_search(self.query.text(),["all","library","youtube"][self.source.currentIndex()]))
-        self.query.returnPressed.connect(lambda:self._run_search(self.query.text(),["all","library","youtube"][self.source.currentIndex()]))
+        self.query=QLineEdit(); self.query.setPlaceholderText("Search web, videos, images, news and your library…")
+        self.source=QComboBox(); self.source.addItems(["All sources","Local library","Web","YouTube","Videos","Images","News"])
+        b=QPushButton("Search"); b.clicked.connect(lambda:self._run_search(self.query.text(),["all","library","web","youtube","video","image","news"][self.source.currentIndex()]))
+        self.query.returnPressed.connect(lambda:self._run_search(self.query.text(),["all","library","web","youtube","video","image","news"][self.source.currentIndex()]))
         top.addWidget(self.query,1); top.addWidget(self.source); top.addWidget(b); l.addLayout(top)
         self.results=QGridLayout(); self.results.setSpacing(16)
         area=QWidget(); area.setLayout(self.results); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(area); l.addWidget(scroll)
@@ -92,29 +92,18 @@ class MainWindow(QMainWindow):
             title=QLabel(item.get("title","Untitled")); title.setWordWrap(True); title.setStyleSheet("font-weight:600")
             meta=QLabel(item.get("source","")); meta.setStyleSheet("color:#9aa8b8;font-size:11px")
             v.addWidget(title); v.addWidget(meta)
-            btn=QPushButton("Open source" if item.get("kind")=="youtube" else "Play")
+            btn=QPushButton("Play" if item.get("kind")=="local" else "Open source")
             btn.clicked.connect(lambda checked=False,x=item:self._open_item(x)); v.addWidget(btn)
             self.results.addWidget(card,i//4,i%4)
     def _open_item(self,item):
-        if item.get("kind")=="youtube" and item.get("web_url"):
-            if self.vlc:
-                try:
-                    video_id=item.get("id","").split(":",1)[-1]
-                    endpoint=self.base+f"/api/resolve/youtube/{video_id}"
-                    with urllib.request.urlopen(endpoint,timeout=45) as response:
-                        resolved=json.loads(response.read()).get("data",{}).get("stream_url")
-                    if resolved:
-                        subprocess.Popen([self.vlc,resolved],close_fds=True)
-                        return
-                except Exception:
-                    pass
-            QDesktopServices.openUrl(QUrl(item["web_url"]))
-        elif item.get("path_id") and self.vlc:
+        if item.get("kind")=="local" and item.get("path_id") and self.vlc:
             url=self.base+f"/api/media/{item['path_id']}/file"
             try: subprocess.Popen([self.vlc,url],close_fds=True)
             except OSError as exc: QMessageBox.warning(self,"VLC launch failed",str(exc))
+        elif item.get("web_url"):
+            QDesktopServices.openUrl(QUrl(item["web_url"]))
         else:
-            QMessageBox.information(self,"Playback","Install VLC and configure a local media folder. YouTube results open at their source.")
+            QMessageBox.information(self,"Playback","This result has no external URL or local playback target.")
     def _scan(self):
         try:
             req=urllib.request.Request(self.base+"/api/library/scan",data=b"",method="POST")
