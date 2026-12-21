@@ -24,6 +24,10 @@ class MediaApiTests(unittest.TestCase):
             scan = client.post("/api/library/scan")
             self.assertEqual(scan.status_code, 200)
             self.assertEqual(scan.json()["data"]["indexed"], 1)
+            library_items = client.get("/api/library/items").json()["data"]["items"]
+            self.assertEqual(len(library_items), 1)
+            self.assertEqual(library_items[0]["title"], "sample")
+            self.assertEqual(library_items[0]["kind"], "local")
             results = client.get("/api/search", params={"q": "sample", "source": "library"}).json()["data"]["results"]
             self.assertEqual(len(results), 1)
             media_id = results[0]["path_id"]
