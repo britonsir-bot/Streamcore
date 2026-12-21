@@ -1,9 +1,8 @@
-name: Android APK Build
+name: Android APK Build (Manual Only)
 
 on:
-  push:
-    branches: [main, "feature/**"]
-  pull_request:
+  # Deliberately manual during the Windows crawler milestone.
+  # No APK is built or uploaded by branch pushes or pull requests.
   workflow_dispatch:
 
 permissions:
