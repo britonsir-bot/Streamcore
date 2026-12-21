@@ -97,6 +97,17 @@ class MainWindow(QMainWindow):
             self.results.addWidget(card,i//4,i%4)
     def _open_item(self,item):
         if item.get("kind")=="youtube" and item.get("web_url"):
+            if self.vlc:
+                try:
+                    video_id=item.get("id","").split(":",1)[-1]
+                    endpoint=self.base+f"/api/resolve/youtube/{video_id}"
+                    with urllib.request.urlopen(endpoint,timeout=45) as response:
+                        resolved=json.loads(response.read()).get("data",{}).get("stream_url")
+                    if resolved:
+                        subprocess.Popen([self.vlc,resolved],close_fds=True)
+                        return
+                except Exception:
+                    pass
             QDesktopServices.openUrl(QUrl(item["web_url"]))
         elif item.get("path_id") and self.vlc:
             url=self.base+f"/api/media/{item['path_id']}/file"
