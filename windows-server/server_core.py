@@ -137,7 +137,7 @@ def create_app(cfg, root: Path, db_path: Path):
             web_results, web_warnings = search_web(q, category, limit)
             results.extend(web_results)
             warnings.extend(web_warnings)
-        if source in ("all", "youtube") and type in ("all", "video") and cfg.get("search", {}).get("online_youtube_enabled", True):
+        if source in ("all", "youtube", "video") and type in ("all", "video") and cfg.get("search", {}).get("online_youtube_enabled", True):
             yt_results, yt_warnings = search_youtube(q, limit)
             results.extend(yt_results)
             warnings.extend(yt_warnings)
