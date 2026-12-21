@@ -7,6 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -119,7 +121,7 @@ fun StreamCoreClient() {
                         label = { Text("Windows server address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(value = query, onValueChange = { query = it },
-                        label = { Text("Search videos and media") }, singleLine = true,
+                        label = { Text("Search web, videos, images, news and media") }, singleLine = true,
                         trailingIcon = { IconButton(onClick = {
                             if (query.isNotBlank()) scope.launch {
                                 loading = true; error = null
@@ -128,19 +130,22 @@ fun StreamCoreClient() {
                                 finally { loading = false }
                             }
                         }) { Icon(Icons.Default.Search, "Search") } }, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-                        FilterChip(selected = source == "all", onClick = { source = "all" }, label = { Text("All") })
-                        FilterChip(selected = source == "library", onClick = { source = "library" }, label = { Text("Library") })
-                        FilterChip(selected = source == "youtube", onClick = { source = "youtube" }, label = { Text("YouTube") })
-                        Button(enabled = !loading && query.isNotBlank(), onClick = {
-                            scope.launch {
-                                loading = true; error = null
-                                try { results = searchServer(server, query, source) }
-                                catch (e: Exception) { error = e.message ?: "Unable to contact server" }
-                                finally { loading = false }
-                            }
-                        }) { Text(if (loading) "Searching" else "Search") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+                        listOf("all" to "All", "library" to "Library", "web" to "Web",
+                            "youtube" to "YouTube", "video" to "Videos", "image" to "Images", "news" to "News").forEach { option ->
+                            FilterChip(selected = source == option.first, onClick = { source = option.first },
+                                label = { Text(option.second) })
+                        }
                     }
+                    Button(enabled = !loading && query.isNotBlank(), onClick = {
+                        scope.launch {
+                            loading = true; error = null
+                            try { results = searchServer(server, query, source) }
+                            catch (e: Exception) { error = e.message ?: "Unable to contact server" }
+                            finally { loading = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (loading) "Searching" else "Search") }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp)) }
                     if (results.isEmpty() && !loading) {
                         Text("Connect to your Windows StreamCore server, then search. Enter the PC's LAN IP address above.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
