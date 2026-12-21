@@ -1,125 +1,446 @@
 from __future__ import annotations
-import json, urllib.parse, urllib.request, subprocess
+
+import json
+import subprocess
+import urllib.error
+import urllib.parse
+import urllib.request
+
 from PySide6.QtCore import Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLineEdit,QPushButton,
-    QLabel,QScrollArea,QGridLayout,QFrame,QListWidget,QStackedWidget,QMessageBox,QComboBox)
+from PySide6.QtWidgets import (
+    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
+    QLabel, QScrollArea, QGridLayout, QFrame, QListWidget, QStackedWidget,
+    QMessageBox, QComboBox, QTabWidget, QFormLayout, QSpinBox, QTextEdit
+)
 
-class SearchWorker(QThread):
-    done = Signal(list, str)
-    def __init__(self, base, query, source):
-        super().__init__(); self.base=base; self.query=query; self.source=source
+
+class ApiWorker(QThread):
+    finished_data = Signal(object, str)
+
+    def __init__(self, base: str, path: str, method: str = "GET", payload=None):
+        super().__init__()
+        self.base, self.path, self.method, self.payload = base, path, method, payload
+
     def run(self):
         try:
-            url=self.base+"/api/search?"+urllib.parse.urlencode({"q":self.query,"source":self.source})
-            with urllib.request.urlopen(url, timeout=45) as r: data=json.loads(r.read())
-            self.done.emit(data.get("data",{}).get("results",[]), "")
-        except Exception as e: self.done.emit([], str(e))
+            data = json.dumps(self.payload).encode() if self.payload is not None else None
+            request = urllib.request.Request(
+                self.base + self.path, data=data, method=self.method,
+                headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(request, timeout=45) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            self.finished_data.emit(result.get("data", result), "")
+        except Exception as exc:
+            self.finished_data.emit({}, str(exc))
+
 
 class Poster(QLabel):
     def __init__(self, url, manager):
-        super().__init__("Thumbnail unavailable")
-        self.setFixedSize(240,135); self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet("background:#252a32;color:#8f9aaa;border-radius:6px")
+        super().__init__("Artwork unavailable")
+        self.setFixedSize(224, 126)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("background:#252d37;color:#8996a5;border-radius:7px;")
         if url:
-            reply=manager.get(QNetworkRequest(QUrl(url)))
+            reply = manager.get(QNetworkRequest(QUrl(url)))
             reply.finished.connect(lambda: self._loaded(reply))
+
     def _loaded(self, reply):
-        pix=QPixmap(); pix.loadFromData(reply.readAll())
-        if not pix.isNull(): self.setPixmap(pix.scaled(self.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation))
+        pixmap = QPixmap()
+        pixmap.loadFromData(reply.readAll())
+        if not pixmap.isNull():
+            self.setPixmap(pixmap.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
         reply.deleteLater()
 
+
 class MainWindow(QMainWindow):
-    def __init__(self,cfg,root,vlc,host,port):
-        super().__init__(); self.cfg=cfg; self.root=root; self.vlc=vlc
-        self.base=f"http://127.0.0.1:{port}"; self.net=QNetworkAccessManager(self)
-        self.setWindowTitle("StreamCore — VLC Media Server"); self.resize(1440,900); self.setMinimumSize(1050,680)
-        central=QWidget(); outer=QHBoxLayout(central); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
-        nav=QListWidget(); nav.setFixedWidth(205); nav.addItems(["Home","Search","Library","Server","Settings"])
-        self.stack=QStackedWidget()
-        self.stack.addWidget(self._home()); self.stack.addWidget(self._search_page())
-        self.stack.addWidget(self._simple("Library","Scan configured folders, then search the indexed catalogue."))
-        self.stack.addWidget(self._simple("Server","Windows host · VLC: "+(vlc or "Not detected")))
-        self.stack.addWidget(self._simple("Settings","Edit config.yaml. Add absolute folders under paths.media_roots, then restart."))
-        outer.addWidget(nav); outer.addWidget(self.stack,1); self.setCentralWidget(central)
-        nav.currentRowChanged.connect(self.stack.setCurrentIndex); nav.setCurrentRow(0)
+    STREAM_PAGES = ["Home", "Discover", "Movies", "Series", "Web", "Video", "My Library", "History"]
+    MANAGEMENT = ["Crawler Manager", "Downloads and Tasks", "VLC Playback", "Server Dashboard", "Settings"]
+
+    def __init__(self, cfg, root, vlc, host, port):
+        super().__init__()
+        self.cfg, self.root, self.vlc = cfg, root, vlc
+        self.base = f"http://127.0.0.1:{port}"
+        self.net = QNetworkAccessManager(self)
+        self.workers = []
+        self.setWindowTitle("StreamCore")
+        self.resize(1480, 920)
+        self.setMinimumSize(1080, 700)
+
+        central = QWidget()
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(14, 20, 14, 16)
+        brand = QLabel("STREAMCORE")
+        brand.setStyleSheet("font-size:21px;font-weight:750;letter-spacing:1px;")
+        side.addWidget(brand)
+        side.addWidget(self._section_label("DISCOVER AND WATCH"))
+        self.nav = QListWidget()
+        self.nav.setObjectName("navigation")
+        self.nav.addItems(self.STREAM_PAGES)
+        side.addWidget(self.nav, 1)
+        side.addWidget(self._section_label("MANAGEMENT"))
+        self.manage_nav = QListWidget()
+        self.manage_nav.setObjectName("navigation")
+        self.manage_nav.addItems(self.MANAGEMENT)
+        self.manage_nav.setMaximumHeight(220)
+        side.addWidget(self.manage_nav)
+        outer.addWidget(sidebar)
+
+        self.stack = QStackedWidget()
+        outer.addWidget(self.stack, 1)
+        self.setCentralWidget(central)
+        self.pages = {}
+        for name in self.STREAM_PAGES + self.MANAGEMENT:
+            page = self._build_page(name)
+            self.pages[name] = page
+            self.stack.addWidget(page)
+        self.nav.currentTextChanged.connect(self.show_page)
+        self.manage_nav.currentTextChanged.connect(self.show_page)
+        self.nav.setCurrentRow(0)
+
         self.setStyleSheet("""
-        QMainWindow,QWidget{background:#11151b;color:#edf1f5;font-family:'Segoe UI';}
-        QListWidget{background:#191f27;border:0;padding:12px;color:#dce3eb;}
-        QListWidget::item{padding:14px;border-radius:6px;} QListWidget::item:selected{background:#303b49;}
-        QLineEdit,QComboBox{background:#202833;border:1px solid #394554;border-radius:8px;padding:10px;color:white;}
-        QPushButton{background:#2d3947;border:0;border-radius:7px;padding:10px 16px;color:white;}
-        QPushButton:hover{background:#405165;}
-        QFrame#posterCard{background:#1a2028;border:1px solid #2c3541;border-radius:9px;}
+        QMainWindow,QWidget{background:#11161d;color:#edf1f5;font-family:'Segoe UI';}
+        QWidget#sidebar{background:#171e27;border-right:1px solid #293440;min-width:220px;max-width:220px;}
+        QListWidget#navigation{background:transparent;border:0;color:#cbd5df;outline:0;}
+        QListWidget#navigation::item{padding:10px 12px;margin:2px 0;border-radius:6px;}
+        QListWidget#navigation::item:selected{background:#303d4b;color:white;}
+        QLineEdit,QComboBox,QSpinBox,QTextEdit{background:#202a35;border:1px solid #3a4857;border-radius:7px;padding:9px;color:#f4f6f8;}
+        QPushButton{background:#344252;border:0;border-radius:7px;padding:9px 14px;color:white;}
+        QPushButton:hover{background:#465a6d;}
+        QFrame#contentCard{background:#1a222c;border:1px solid #2c3946;border-radius:9px;}
+        QLabel#muted{color:#94a3b3;}
         """)
-    def _home(self):
-        w=QWidget(); l=QVBoxLayout(w)
-        heading=QLabel("STREAMCORE"); heading.setStyleSheet("font-size:30px;font-weight:700"); l.addWidget(heading)
-        tagline=QLabel("Your media. One library. Every screen."); tagline.setStyleSheet("color:#9aa8b8;font-size:15px"); l.addWidget(tagline)
-        row=QHBoxLayout(); q=QLineEdit(); q.setPlaceholderText("Search movies, videos, channels…"); b=QPushButton("Search")
-        b.clicked.connect(lambda:self._run_search(q.text(),"all")); q.returnPressed.connect(lambda:self._run_search(q.text(),"all"))
-        row.addWidget(q,1); row.addWidget(b); l.addLayout(row)
-        scan=QPushButton("Scan configured media folders"); scan.clicked.connect(self._scan); l.addWidget(scan)
-        l.addStretch(); return w
-    def _search_page(self):
-        w=QWidget(); l=QVBoxLayout(w); top=QHBoxLayout()
-        self.query=QLineEdit(); self.query.setPlaceholderText("Search web, videos, images, news and your library…")
-        self.source=QComboBox(); self.source.addItems(["All sources","Local library","Web","YouTube","Videos","Images","News"])
-        b=QPushButton("Search"); b.clicked.connect(lambda:self._run_search(self.query.text(),["all","library","web","youtube","video","image","news"][self.source.currentIndex()]))
-        self.query.returnPressed.connect(lambda:self._run_search(self.query.text(),["all","library","web","youtube","video","image","news"][self.source.currentIndex()]))
-        top.addWidget(self.query,1); top.addWidget(self.source); top.addWidget(b); l.addLayout(top)
-        self.results=QGridLayout(); self.results.setSpacing(16)
-        area=QWidget(); area.setLayout(self.results); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(area); l.addWidget(scroll)
-        self.empty=QLabel("Search to discover videos with poster thumbnails."); l.addWidget(self.empty)
-        return w
-    def _simple(self,title,desc):
-        w=QWidget(); l=QVBoxLayout(w); heading=QLabel(title); heading.setStyleSheet("font-size:26px;font-weight:600")
-        l.addWidget(heading); l.addWidget(QLabel(desc)); l.addStretch(); return w
-    def _run_search(self,q,source):
-        if not q.strip(): return
-        self.stack.setCurrentIndex(1); self.query.setText(q); self.empty.setText("Searching…")
-        self.worker=SearchWorker(self.base,q,source); self.worker.done.connect(self._show_results); self.worker.start()
-    def _show_results(self,items,error):
-        while self.results.count():
-            item=self.results.takeAt(0); widget=item.widget()
-            if widget: widget.deleteLater()
-        if error: self.empty.setText("Search failed: "+error); return
-        self.empty.setText(f"{len(items)} results")
-        for i,item in enumerate(items):
-            card=QFrame(); card.setObjectName("posterCard"); v=QVBoxLayout(card)
-            v.addWidget(Poster(item.get("thumbnail"),self.net))
-            title=QLabel(item.get("title","Untitled")); title.setWordWrap(True); title.setStyleSheet("font-weight:600")
-            meta=QLabel(item.get("source","")); meta.setStyleSheet("color:#9aa8b8;font-size:11px")
-            v.addWidget(title); v.addWidget(meta)
-            btn=QPushButton("Play" if item.get("kind")=="local" else "Open source")
-            btn.clicked.connect(lambda checked=False,x=item:self._open_item(x)); v.addWidget(btn)
-            self.results.addWidget(card,i//4,i%4)
-    def _open_item(self,item):
-        if item.get("kind")=="local" and item.get("path_id") and self.vlc:
-            url=self.base+f"/api/media/{item['path_id']}/file"
-            try: subprocess.Popen([self.vlc,url],close_fds=True)
-            except OSError as exc: QMessageBox.warning(self,"VLC launch failed",str(exc))
-        elif item.get("provider")=="youtube" and item.get("web_url"):
-            if self.vlc:
-                try:
-                    video_id=item.get("id","").split(":",1)[-1]
-                    endpoint=self.base+f"/api/resolve/youtube/{video_id}"
-                    with urllib.request.urlopen(endpoint,timeout=45) as response:
-                        resolved=json.loads(response.read()).get("data",{}).get("stream_url")
-                    if resolved:
-                        subprocess.Popen([self.vlc,resolved],close_fds=True)
-                        return
-                except Exception:
-                    pass
-            QDesktopServices.openUrl(QUrl(item["web_url"]))
-        elif item.get("web_url"):
-            QDesktopServices.openUrl(QUrl(item["web_url"]))
+
+    def _section_label(self, text):
+        label = QLabel(text)
+        label.setStyleSheet("color:#8291a1;font-size:10px;font-weight:700;padding:12px 5px 5px;")
+        return label
+
+    def _heading(self, layout, title, subtitle=""):
+        label = QLabel(title)
+        label.setStyleSheet("font-size:27px;font-weight:700;")
+        layout.addWidget(label)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setObjectName("muted")
+            layout.addWidget(sub)
+
+    def _build_page(self, name):
+        if name == "Crawler Manager":
+            return self._crawler_page()
+        if name in ("Home", "Discover", "Movies", "Series", "Web", "Video", "My Library"):
+            return self._catalogue_page(name)
+        if name == "History":
+            return self._placeholder(name, "Your viewing history and resume positions will appear here once playback tracking is enabled.")
+        if name == "Downloads and Tasks":
+            return self._placeholder(name, "Download and background task management will be connected to the task service.")
+        if name == "VLC Playback":
+            return self._placeholder(name, "VLC executable: " + (self.vlc or "Not detected") + "\nPlayback transport controls and active sessions are the next integration.")
+        if name == "Server Dashboard":
+            return self._placeholder(name, f"Local StreamCore API: {self.base}\nUse this area for server health, catalogue counts and service status.")
+        return self._placeholder(name, "Application configuration is stored in windows-server/config.yaml.")
+
+    def _placeholder(self, name, description):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(34, 28, 34, 28)
+        self._heading(layout, name, description)
+        layout.addStretch()
+        return page
+
+    def show_page(self, name):
+        if not name:
+            return
+        page = self.pages.get(name)
+        if page is not None:
+            self.stack.setCurrentWidget(page)
+            if name in ("Home", "Discover", "Movies", "Series", "Web", "Video", "My Library"):
+                self.load_catalogue(name)
+            elif name == "Crawler Manager":
+                self.refresh_crawler()
+
+    def _catalogue_page(self, name):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 26, 32, 24)
+        self._heading(layout, name, self._page_description(name))
+        if name in ("Home", "Discover"):
+            search_row = QHBoxLayout()
+            query = QLineEdit()
+            query.setPlaceholderText("Search titles, websites and videos…")
+            search = QPushButton("Search")
+            search.clicked.connect(lambda: self.run_search(query.text()))
+            query.returnPressed.connect(lambda: self.run_search(query.text()))
+            search_row.addWidget(query, 1)
+            search_row.addWidget(search)
+            layout.addLayout(search_row)
+            if name == "Home":
+                hero = QFrame()
+                hero.setObjectName("contentCard")
+                hero_layout = QVBoxLayout(hero)
+                hero_title = QLabel("Everything you want to watch, in one place.")
+                hero_title.setStyleSheet("font-size:22px;font-weight:650;")
+                hero_layout.addWidget(hero_title)
+                hero_layout.addWidget(QLabel("Browse your library and discover content indexed from your enabled sources."))
+                layout.addWidget(hero)
+        elif name == "My Library":
+            row = QHBoxLayout()
+            scan = QPushButton("Scan media folders")
+            scan.clicked.connect(self.scan_library)
+            row.addWidget(scan)
+            row.addStretch()
+            layout.addLayout(row)
+        elif name in ("Movies", "Series", "Web", "Video"):
+            row = QHBoxLayout()
+            info = QLabel("Catalogue records are shown here when their metadata is available.")
+            info.setObjectName("muted")
+            row.addWidget(info)
+            row.addStretch()
+            layout.addLayout(row)
+
+        self.page_status = QLabel("Loading catalogue…")
+        self.page_status.setObjectName("muted")
+        layout.addWidget(self.page_status)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        self.cards = QGridLayout(body)
+        self.cards.setContentsMargins(0, 8, 8, 8)
+        self.cards.setSpacing(16)
+        scroll.setWidget(body)
+        layout.addWidget(scroll, 1)
+        page.setProperty("streamcore_page", name)
+        return page
+
+    def _page_description(self, name):
+        return {
+            "Home": "Your personal streaming home.",
+            "Discover": "Search and explore the unified StreamCore catalogue.",
+            "Movies": "Browse movie catalogue records.",
+            "Series": "Browse series and episodic content.",
+            "Web": "Explore indexed public websites and pages.",
+            "Video": "Discover online and locally indexed videos.",
+            "My Library": "Your locally indexed media collection.",
+        }.get(name, "")
+
+    def _clear_cards(self, grid):
+        while grid.count():
+            item = grid.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.deleteLater()
+
+    def load_catalogue(self, name):
+        page = self.pages[name]
+        grid = page.findChild(QGridLayout)
+        status = page.findChild(QLabel, "muted")
+        if status:
+            status.setText("Loading catalogue…")
+        media_type = {"Movies": "movie", "Series": "series", "Web": "website", "Video": "video"}.get(name, "")
+        if name == "My Library":
+            self._request("/api/library/items?limit=100", callback=lambda data, error: self._render_catalogue(grid, status, data.get("items", []), error))
+            return
+        self._request("/api/catalogue?" + urllib.parse.urlencode({"media_type": media_type, "limit": 100}),
+                      callback=lambda data, error: self._render_catalogue(grid, status, data.get("items", []), error))
+
+    def _render_catalogue(self, grid, status, items, error):
+        self._clear_cards(grid)
+        if error:
+            if status:
+                status.setText("Catalogue unavailable: " + error)
+            return
+        if status:
+            status.setText(f"{len(items)} catalogue items")
+        for index, item in enumerate(items):
+            card = QFrame()
+            card.setObjectName("contentCard")
+            box = QVBoxLayout(card)
+            artwork = item.get("thumbnail") or item.get("poster_url") or ""
+            if artwork and artwork.startswith("/"):
+                artwork = self.base + artwork
+            box.addWidget(Poster(artwork, self.net))
+            title = QLabel(item.get("title") or "Untitled")
+            title.setWordWrap(True)
+            title.setStyleSheet("font-weight:650;")
+            box.addWidget(title)
+            desc = QLabel(item.get("site_name") or item.get("provider") or item.get("media_type") or "Catalogue")
+            desc.setObjectName("muted")
+            box.addWidget(desc)
+            action = QPushButton("Open source")
+            action.clicked.connect(lambda checked=False, url=item.get("url") or item.get("source_url"): self.open_url(url))
+            box.addWidget(action)
+            grid.addWidget(card, index // 4, index % 4)
+
+    def run_search(self, query):
+        if not query.strip():
+            return
+        self.show_page("Discover")
+        page = self.pages["Discover"]
+        grid = page.findChild(QGridLayout)
+        status = page.findChild(QLabel, "muted")
+        self._request("/api/search?" + urllib.parse.urlencode({"q": query, "source": "all", "limit": 48}),
+                      callback=lambda data, error: self._render_search(grid, status, data.get("results", []), error))
+
+    def _render_search(self, grid, status, items, error):
+        self._clear_cards(grid)
+        if error:
+            status.setText("Search failed: " + error)
+            return
+        status.setText(f"{len(items)} results")
+        for index, item in enumerate(items):
+            card = QFrame()
+            card.setObjectName("contentCard")
+            box = QVBoxLayout(card)
+            box.addWidget(Poster(item.get("thumbnail"), self.net))
+            title = QLabel(item.get("title") or "Untitled")
+            title.setWordWrap(True)
+            title.setStyleSheet("font-weight:650;")
+            box.addWidget(title)
+            meta = QLabel(item.get("provider") or item.get("source") or item.get("kind") or "Result")
+            meta.setObjectName("muted")
+            box.addWidget(meta)
+            action = QPushButton("Play" if item.get("kind") == "local" else "Open")
+            action.clicked.connect(lambda checked=False, value=item: self.open_result(value))
+            box.addWidget(action)
+            grid.addWidget(card, index // 4, index % 4)
+
+    def open_result(self, item):
+        if item.get("kind") == "local" and item.get("path_id") and self.vlc:
+            try:
+                subprocess.Popen([self.vlc, self.base + f"/api/media/{item['path_id']}/file"], close_fds=True)
+            except OSError as exc:
+                QMessageBox.warning(self, "VLC launch failed", str(exc))
         else:
-            QMessageBox.information(self,"Playback","This result has no external URL or local playback target.")
-    def _scan(self):
-        try:
-            req=urllib.request.Request(self.base+"/api/library/scan",data=b"",method="POST")
-            with urllib.request.urlopen(req,timeout=120) as r: data=json.loads(r.read())
-            QMessageBox.information(self,"Library scan",str(data.get("data",{})))
-        except Exception as e: QMessageBox.warning(self,"Scan failed",str(e))
+            self.open_url(item.get("web_url") or item.get("url"))
+
+    def open_url(self, url):
+        if url:
+            QDesktopServices.openUrl(QUrl(url))
+
+    def scan_library(self):
+        self._request("/api/library/scan", method="POST", payload={},
+                      callback=lambda data, error: QMessageBox.information(self, "Library scan", str(data) if not error else error))
+
+    def _crawler_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 26, 32, 24)
+        self._heading(layout, "Crawler Manager", "Manage sources and inspect the persistent metadata discovery queue.")
+        tabs = QTabWidget()
+        sources_tab = QWidget()
+        sources_layout = QVBoxLayout(sources_tab)
+        form = QFormLayout()
+        self.source_url = QLineEdit()
+        self.source_url.setPlaceholderText("https://example.org/")
+        self.source_label = QLineEdit()
+        self.source_depth = QSpinBox(); self.source_depth.setRange(0, 8); self.source_depth.setValue(2)
+        self.source_pages = QSpinBox(); self.source_pages.setRange(1, 10000); self.source_pages.setValue(200)
+        self.source_links = QSpinBox(); self.source_links.setRange(0, 200); self.source_links.setValue(40)
+        self.source_refresh = QSpinBox(); self.source_refresh.setRange(1, 8760); self.source_refresh.setValue(24)
+        form.addRow("Source URL", self.source_url)
+        form.addRow("Display name", self.source_label)
+        form.addRow("Maximum depth", self.source_depth)
+        form.addRow("Maximum pages", self.source_pages)
+        form.addRow("Links per page", self.source_links)
+        form.addRow("Refresh interval (hours)", self.source_refresh)
+        sources_layout.addLayout(form)
+        controls = QHBoxLayout()
+        add = QPushButton("Add source and crawl")
+        add.clicked.connect(self.add_crawl_source)
+        refresh = QPushButton("Refresh status")
+        refresh.clicked.connect(self.refresh_crawler)
+        controls.addWidget(add); controls.addWidget(refresh); controls.addStretch()
+        sources_layout.addLayout(controls)
+        self.sources_text = QTextEdit(); self.sources_text.setReadOnly(True)
+        sources_layout.addWidget(self.sources_text, 1)
+        jobs_tab = QWidget()
+        jobs_layout = QVBoxLayout(jobs_tab)
+        self.jobs_filter = QComboBox()
+        self.jobs_filter.addItems(["all", "pending", "running", "completed", "failed"])
+        self.jobs_filter.currentTextChanged.connect(lambda _: self.refresh_jobs())
+        jobs_layout.addWidget(self.jobs_filter)
+        self.jobs_text = QTextEdit(); self.jobs_text.setReadOnly(True)
+        jobs_layout.addWidget(self.jobs_text, 1)
+        tabs.addTab(sources_tab, "Sources")
+        tabs.addTab(jobs_tab, "Jobs")
+        layout.addWidget(tabs, 1)
+        return page
+
+    def add_crawl_source(self):
+        url = self.source_url.text().strip()
+        if not url:
+            QMessageBox.warning(self, "Crawler source", "Enter a public HTTP or HTTPS URL.")
+            return
+        payload = {
+            "url": url, "label": self.source_label.text().strip(),
+            "max_depth": self.source_depth.value(), "max_pages": self.source_pages.value(),
+            "max_links_per_page": self.source_links.value(),
+            "recrawl_interval_hours": self.source_refresh.value(),
+        }
+        self._request("/api/crawler/sources", method="POST", payload=payload,
+                      callback=lambda data, error: self._crawler_add_result(data, error))
+
+    def _crawler_add_result(self, data, error):
+        if error:
+            QMessageBox.warning(self, "Crawler source", error)
+        else:
+            self.source_url.clear()
+            QMessageBox.information(self, "Crawler source", f"Source registered. Job ID: {data.get('job_id', 'queued')}")
+            self.refresh_crawler()
+
+    def refresh_crawler(self):
+        if not hasattr(self, "sources_text"):
+            return
+        self._request("/api/crawler/sources", callback=self._show_sources)
+        self.refresh_jobs()
+
+    def _show_sources(self, data, error):
+        if error:
+            self.sources_text.setPlainText("Could not load sources: " + error)
+            return
+        rows = data.get("sources", [])
+        self.sources_text.setPlainText("\n\n".join(
+            f"{row.get('label') or row.get('url')}\nURL: {row.get('url')}\nEnabled: {bool(row.get('enabled'))}\n"
+            f"Depth: {row.get('max_depth')} · Page cap: {row.get('max_pages')} · Refresh: {row.get('recrawl_interval_hours')}h\n"
+            f"Last crawl: {row.get('last_crawled_at') or 'Not yet crawled'} · Next: {row.get('next_crawl_at') or 'Not scheduled'}"
+            for row in rows
+        ) or "No sources registered yet.")
+
+    def refresh_jobs(self):
+        if not hasattr(self, "jobs_text"):
+            return
+        status = urllib.parse.quote(self.jobs_filter.currentText())
+        self._request("/api/crawler/jobs?status=" + status + "&limit=100", callback=self._show_jobs)
+
+    def _show_jobs(self, data, error):
+        if error:
+            self.jobs_text.setPlainText("Could not load jobs: " + error)
+            return
+        rows = data.get("jobs", [])
+        self.jobs_text.setPlainText("\n\n".join(
+            f"#{row.get('id')} · {row.get('status')} · attempt {row.get('attempts')}\n{row.get('url')}\n"
+            f"Error: {row.get('error') or '—'}"
+            for row in rows
+        ) or "No crawler jobs in this view.")
+
+    def _request(self, path, method="GET", payload=None, callback=None):
+        worker = ApiWorker(self.base, path, method, payload)
+        self.workers.append(worker)
+        def complete(data, error):
+            try:
+                if callback:
+                    callback(data, error)
+            finally:
+                if worker in self.workers:
+                    self.workers.remove(worker)
+                worker.deleteLater()
+        worker.finished_data.connect(complete)
+        worker.start()
