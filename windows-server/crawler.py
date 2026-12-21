@@ -33,6 +33,15 @@ def validate_public_url(url: str) -> str:
     return url
 
 
+def _duration_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def inspect_public_page(url: str) -> dict:
     """Fetch bounded HTML metadata only; never download or proxy media content."""
     validate_public_url(url)
@@ -96,4 +105,10 @@ def inspect_public_page(url: str) -> dict:
         "media_type": meta("og:type") or "website",
         "canonical_url": urljoin(final_url, canonical.get("href")) if canonical and canonical.get("href") else None,
         "provider": urlparse(final_url).netloc,
+        "site_name": meta("og:site_name") or urlparse(final_url).netloc,
+        "author": meta("article:author", "author") or "",
+        "published_at": meta("article:published_time", "datePublished", "publish_date"),
+        "duration_seconds": _duration_seconds(meta("video:duration", "duration")),
+        "keywords": meta("keywords") or "",
+        "language": (soup.html.get("lang", "") if soup.html else ""),
     }
