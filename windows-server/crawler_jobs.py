@@ -83,16 +83,22 @@ class CrawlerWorker:
                 con.execute(
                     """INSERT INTO catalogue_pages
                     (source_id,url,canonical_url,title,description,thumbnail,media_type,provider,
+                     site_name,author,published_at,duration_seconds,keywords,language,
                      first_seen,last_seen,last_crawled)
-                    VALUES(?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
                     ON CONFLICT(canonical_url) DO UPDATE SET
                     source_id=excluded.source_id,url=excluded.url,title=excluded.title,
                     description=excluded.description,thumbnail=excluded.thumbnail,
-                    media_type=excluded.media_type,provider=excluded.provider,
-                    last_seen=CURRENT_TIMESTAMP,last_crawled=CURRENT_TIMESTAMP""",
+                    media_type=excluded.media_type,provider=excluded.provider,site_name=excluded.site_name,
+                    author=excluded.author,published_at=excluded.published_at,
+                    duration_seconds=excluded.duration_seconds,keywords=excluded.keywords,
+                    language=excluded.language,last_seen=CURRENT_TIMESTAMP,last_crawled=CURRENT_TIMESTAMP""",
                     (job["source_id"], metadata["url"], canonical, metadata["title"],
                      metadata.get("description", ""), metadata.get("thumbnail"),
-                     metadata.get("media_type", "website"), metadata.get("provider", "")),
+                     metadata.get("media_type", "website"), metadata.get("provider", ""),
+                     metadata.get("site_name", ""), metadata.get("author", ""),
+                     metadata.get("published_at"), metadata.get("duration_seconds"),
+                     metadata.get("keywords", ""), metadata.get("language", "")),
                 )
                 con.execute(
                     "UPDATE crawl_jobs SET status='completed',finished_at=CURRENT_TIMESTAMP,error=NULL WHERE id=?",
