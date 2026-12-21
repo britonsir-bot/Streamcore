@@ -15,9 +15,10 @@ CREATE TABLE IF NOT EXISTS media(
  indexed_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS media_title_idx ON media(title COLLATE NOCASE);
-CREATE TABLE IF NOT EXISTS crawl_sources(id INTEGER PRIMARY KEY,url TEXT NOT NULL UNIQUE,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT);
-CREATE TABLE IF NOT EXISTS crawl_jobs(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','completed','failed')),attempts INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT);
+CREATE TABLE IF NOT EXISTS crawl_sources(id INTEGER PRIMARY KEY,url TEXT NOT NULL UNIQUE,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,max_depth INTEGER NOT NULL DEFAULT 2,max_pages INTEGER NOT NULL DEFAULT 200,max_links_per_page INTEGER NOT NULL DEFAULT 40,recrawl_interval_hours INTEGER NOT NULL DEFAULT 24,next_crawl_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT);
+CREATE TABLE IF NOT EXISTS crawl_jobs(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,depth INTEGER NOT NULL DEFAULT 0,parent_url TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','completed','failed')),attempts INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT);
 CREATE INDEX IF NOT EXISTS crawl_jobs_status_idx ON crawl_jobs(status,id);
+CREATE TABLE IF NOT EXISTS crawl_seen_urls(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL REFERENCES crawl_sources(id) ON DELETE CASCADE,url TEXT NOT NULL,depth INTEGER NOT NULL DEFAULT 0,discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,last_queued_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_id,url));
 CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',site_name TEXT NOT NULL DEFAULT '',author TEXT NOT NULL DEFAULT '',published_at TEXT,duration_seconds REAL,keywords TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
@@ -41,6 +42,27 @@ def initialize_db(path: Path):
         for name, declaration in migrations.items():
             if name not in columns:
                 con.execute(f"ALTER TABLE catalogue_pages ADD COLUMN {name} {declaration}")
+        source_columns = {row[1] for row in con.execute("PRAGMA table_info(crawl_sources)")}
+        source_migrations = {
+            "max_depth": "INTEGER NOT NULL DEFAULT 2",
+            "max_pages": "INTEGER NOT NULL DEFAULT 200",
+            "max_links_per_page": "INTEGER NOT NULL DEFAULT 40",
+            "recrawl_interval_hours": "INTEGER NOT NULL DEFAULT 24",
+            "next_crawl_at": "TEXT",
+        }
+        for name, declaration in source_migrations.items():
+            if name not in source_columns:
+                con.execute(f"ALTER TABLE crawl_sources ADD COLUMN {name} {declaration}")
+        job_columns = {row[1] for row in con.execute("PRAGMA table_info(crawl_jobs)")}
+        if "depth" not in job_columns:
+            con.execute("ALTER TABLE crawl_jobs ADD COLUMN depth INTEGER NOT NULL DEFAULT 0")
+        if "parent_url" not in job_columns:
+            con.execute("ALTER TABLE crawl_jobs ADD COLUMN parent_url TEXT")
+        con.execute("""CREATE TABLE IF NOT EXISTS crawl_seen_urls(
+            id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES crawl_sources(id) ON DELETE CASCADE,
+            url TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 0, discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            last_queued_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(source_id,url))""")
+        con.execute("CREATE INDEX IF NOT EXISTS crawl_seen_source_idx ON crawl_seen_urls(source_id,depth)")
 
 def find_vlc(configured="auto"):
     candidates = []
@@ -211,15 +233,28 @@ def create_app(cfg, root: Path, db_path: Path):
             raise HTTPException(400, "A source URL is required.")
         try:
             from crawler import validate_public_url
-            validate_public_url(url)
+            url = validate_public_url(url)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+        try:
+            max_depth = max(0, min(8, int(payload.get("max_depth", crawl_cfg.get("max_depth", 2)))))
+            max_pages = max(1, min(10000, int(payload.get("max_pages", crawl_cfg.get("max_pages_per_source", 200)))))
+            max_links = max(0, min(200, int(payload.get("max_links_per_page", crawl_cfg.get("max_links_per_page", 40)))))
+            recrawl_hours = max(1, min(8760, int(payload.get("recrawl_interval_hours", crawl_cfg.get("recrawl_interval_hours", 24)))))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Crawl policy values must be valid integers.")
         with db() as con:
             existing = con.execute("SELECT id FROM crawl_sources WHERE url=?", (url,)).fetchone()
             if existing:
                 source_id = int(existing["id"])
+                con.execute(
+                    "UPDATE crawl_sources SET label=?,max_depth=?,max_pages=?,max_links_per_page=?,recrawl_interval_hours=?,enabled=1 WHERE id=?",
+                    (label, max_depth, max_pages, max_links, recrawl_hours, source_id))
             else:
-                cur = con.execute("INSERT INTO crawl_sources(url,label) VALUES(?,?)", (url, label))
+                cur = con.execute(
+                    "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
+                    "VALUES(?,?,?,?,?,?,datetime('now', ?))",
+                    (url, label, max_depth, max_pages, max_links, recrawl_hours, f"+{recrawl_hours} hours"))
                 source_id = int(cur.lastrowid)
             pending = con.execute("SELECT COUNT(*) AS n FROM crawl_jobs WHERE status IN ('pending','running')").fetchone()["n"]
             if pending >= int(crawl_cfg.get("max_pending_jobs", 500)):
