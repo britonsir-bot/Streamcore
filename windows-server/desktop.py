@@ -282,7 +282,7 @@ class MainWindow(QMainWindow):
     def run_search(self, query):
         if not query.strip():
             return
-        self.show_page("Discover")
+        self.stack.setCurrentWidget(self.pages["Discover"])
         page = self.pages["Discover"]
         grid = page.findChild(QGridLayout)
         status = page.findChild(QLabel, "muted")
@@ -326,8 +326,14 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl(url))
 
     def scan_library(self):
-        self._request("/api/library/scan", method="POST", payload={},
-                      callback=lambda data, error: QMessageBox.information(self, "Library scan", str(data) if not error else error))
+        def completed(data, error):
+            if error:
+                QMessageBox.warning(self, "Library scan", error)
+                return
+            QMessageBox.information(self, "Library scan", str(data))
+            if self.stack.currentWidget() is self.pages.get("My Library"):
+                self.load_catalogue("My Library")
+        self._request("/api/library/scan", method="POST", payload={}, callback=completed)
 
     def _crawler_page(self):
         page = QWidget()
