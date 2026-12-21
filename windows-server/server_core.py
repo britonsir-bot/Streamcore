@@ -151,6 +151,22 @@ def create_app(cfg, root: Path, db_path: Path):
                         "thumbnail": base + "/api/thumbnails/" + row["thumbnail"] if row["thumbnail"] else None,
                         "duration": None, "size": row["size"], "playable": p.is_file(),
                         "playback_method": "local_stream", "path_id": row["id"], "web_url": None, "description": ""})
+        if source in ("all", "web", "video", "news"):
+            with db() as con:
+                pages = con.execute(
+                    "SELECT id,url,title,description,thumbnail,media_type,provider FROM catalogue_pages "
+                    "WHERE title LIKE ? OR description LIKE ? ORDER BY last_crawled DESC LIMIT ?",
+                    ("%" + q + "%", "%" + q + "%", limit),
+                ).fetchall()
+                for page in pages:
+                    results.append({
+                        "id": "catalogue:" + str(page["id"]), "title": page["title"],
+                        "source": page["provider"] or "Crawled catalogue",
+                        "kind": "video" if "video" in (page["media_type"] or "").lower() else "web",
+                        "provider": "catalogue", "thumbnail": page["thumbnail"],
+                        "web_url": page["url"], "description": page["description"],
+                        "playable": False, "playback_method": "external", "catalogue_id": page["id"],
+                    })
         if source in ("all", "web", "video", "image", "news") and cfg.get("search", {}).get("web_search_enabled", True):
             category = type if type in {"text", "video", "image", "news"} else (source if source in {"video", "image", "news"} else "text")
             web_results, web_warnings = search_web(q, category, limit)
