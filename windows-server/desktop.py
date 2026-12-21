@@ -1,6 +1,5 @@
 from __future__ import annotations
 import json, urllib.parse, urllib.request, subprocess
-from pathlib import Path
 from PySide6.QtCore import Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QPixmap, QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
@@ -20,7 +19,7 @@ class SearchWorker(QThread):
 
 class Poster(QLabel):
     def __init__(self, url, manager):
-        super().__init__("No thumbnail")
+        super().__init__("Thumbnail unavailable")
         self.setFixedSize(240,135); self.setAlignment(Qt.AlignCenter)
         self.setStyleSheet("background:#252a32;color:#8f9aaa;border-radius:6px")
         if url:
@@ -39,7 +38,10 @@ class MainWindow(QMainWindow):
         central=QWidget(); outer=QHBoxLayout(central); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
         nav=QListWidget(); nav.setFixedWidth(205); nav.addItems(["Home","Search","Library","Server","Settings"])
         self.stack=QStackedWidget()
-        self.stack.addWidget(self._home()); self.stack.addWidget(self._search_page()); self.stack.addWidget(self._simple("Library","Scan and search indexed folders from the Search page.")); self.stack.addWidget(self._simple("Server","Windows host · VLC: "+(vlc or "Not detected"))); self.stack.addWidget(self._simple("Settings","Edit config.yaml. Add folders under paths.media_roots, then restart."))
+        self.stack.addWidget(self._home()); self.stack.addWidget(self._search_page())
+        self.stack.addWidget(self._simple("Library","Scan configured folders, then search the indexed catalogue."))
+        self.stack.addWidget(self._simple("Server","Windows host · VLC: "+(vlc or "Not detected")))
+        self.stack.addWidget(self._simple("Settings","Edit config.yaml. Add absolute folders under paths.media_roots, then restart."))
         outer.addWidget(nav); outer.addWidget(self.stack,1); self.setCentralWidget(central)
         nav.currentRowChanged.connect(self.stack.setCurrentIndex); nav.setCurrentRow(0)
         self.setStyleSheet("""
@@ -52,10 +54,12 @@ class MainWindow(QMainWindow):
         QFrame#posterCard{background:#1a2028;border:1px solid #2c3541;border-radius:9px;}
         """)
     def _home(self):
-        w=QWidget(); l=QVBoxLayout(w); l.addWidget(QLabel("STREAMCORE",styleSheet="font-size:30px;font-weight:700"))
-        l.addWidget(QLabel("Your media. One library. Every screen.",styleSheet="color:#9aa8b8;font-size:15px"))
+        w=QWidget(); l=QVBoxLayout(w)
+        heading=QLabel("STREAMCORE"); heading.setStyleSheet("font-size:30px;font-weight:700"); l.addWidget(heading)
+        tagline=QLabel("Your media. One library. Every screen."); tagline.setStyleSheet("color:#9aa8b8;font-size:15px"); l.addWidget(tagline)
         row=QHBoxLayout(); q=QLineEdit(); q.setPlaceholderText("Search movies, videos, channels…"); b=QPushButton("Search")
-        b.clicked.connect(lambda:self._run_search(q.text(),"all")); row.addWidget(q,1); row.addWidget(b); l.addLayout(row)
+        b.clicked.connect(lambda:self._run_search(q.text(),"all")); q.returnPressed.connect(lambda:self._run_search(q.text(),"all"))
+        row.addWidget(q,1); row.addWidget(b); l.addLayout(row)
         scan=QPushButton("Scan configured media folders"); scan.clicked.connect(self._scan); l.addWidget(scan)
         l.addStretch(); return w
     def _search_page(self):
@@ -63,13 +67,15 @@ class MainWindow(QMainWindow):
         self.query=QLineEdit(); self.query.setPlaceholderText("Search your library and YouTube…")
         self.source=QComboBox(); self.source.addItems(["All sources","Local library","YouTube"])
         b=QPushButton("Search"); b.clicked.connect(lambda:self._run_search(self.query.text(),["all","library","youtube"][self.source.currentIndex()]))
+        self.query.returnPressed.connect(lambda:self._run_search(self.query.text(),["all","library","youtube"][self.source.currentIndex()]))
         top.addWidget(self.query,1); top.addWidget(self.source); top.addWidget(b); l.addLayout(top)
         self.results=QGridLayout(); self.results.setSpacing(16)
         area=QWidget(); area.setLayout(self.results); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(area); l.addWidget(scroll)
-        self.result_area=area; self.empty=QLabel("Search to discover videos with poster thumbnails."); l.addWidget(self.empty)
+        self.empty=QLabel("Search to discover videos with poster thumbnails."); l.addWidget(self.empty)
         return w
     def _simple(self,title,desc):
-        w=QWidget(); l=QVBoxLayout(w); l.addWidget(QLabel(title,styleSheet="font-size:26px;font-weight:600")); l.addWidget(QLabel(desc)); l.addStretch(); return w
+        w=QWidget(); l=QVBoxLayout(w); heading=QLabel(title); heading.setStyleSheet("font-size:26px;font-weight:600")
+        l.addWidget(heading); l.addWidget(QLabel(desc)); l.addStretch(); return w
     def _run_search(self,q,source):
         if not q.strip(): return
         self.stack.setCurrentIndex(1); self.query.setText(q); self.empty.setText("Searching…")
@@ -90,11 +96,14 @@ class MainWindow(QMainWindow):
             btn.clicked.connect(lambda checked=False,x=item:self._open_item(x)); v.addWidget(btn)
             self.results.addWidget(card,i//4,i%4)
     def _open_item(self,item):
-        if item.get("kind")=="youtube" and item.get("web_url"): QDesktopServices.openUrl(QUrl(item["web_url"]))
+        if item.get("kind")=="youtube" and item.get("web_url"):
+            QDesktopServices.openUrl(QUrl(item["web_url"]))
         elif item.get("path_id") and self.vlc:
-            # Resolve the media path through the API rather than accepting a user-supplied filesystem path.
-            QDesktopServices.openUrl(QUrl(self.base+f"/api/media/{item['path_id']}/file"))
-        else: QMessageBox.information(self,"Playback","Install VLC and configure a local media folder. Online playback is not enabled in this foundation.")
+            url=self.base+f"/api/media/{item['path_id']}/file"
+            try: subprocess.Popen([self.vlc,url],close_fds=True)
+            except OSError as exc: QMessageBox.warning(self,"VLC launch failed",str(exc))
+        else:
+            QMessageBox.information(self,"Playback","Install VLC and configure a local media folder. YouTube results open at their source.")
     def _scan(self):
         try:
             req=urllib.request.Request(self.base+"/api/library/scan",data=b"",method="POST")
