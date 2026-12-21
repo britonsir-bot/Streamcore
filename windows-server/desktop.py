@@ -1,0 +1,103 @@
+from __future__ import annotations
+import json, urllib.parse, urllib.request, subprocess
+from pathlib import Path
+from PySide6.QtCore import Qt, QThread, Signal, QUrl
+from PySide6.QtGui import QPixmap, QDesktopServices
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
+from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLineEdit,QPushButton,
+    QLabel,QScrollArea,QGridLayout,QFrame,QListWidget,QStackedWidget,QMessageBox,QComboBox)
+
+class SearchWorker(QThread):
+    done = Signal(list, str)
+    def __init__(self, base, query, source):
+        super().__init__(); self.base=base; self.query=query; self.source=source
+    def run(self):
+        try:
+            url=self.base+"/api/search?"+urllib.parse.urlencode({"q":self.query,"source":self.source})
+            with urllib.request.urlopen(url, timeout=45) as r: data=json.loads(r.read())
+            self.done.emit(data.get("data",{}).get("results",[]), "")
+        except Exception as e: self.done.emit([], str(e))
+
+class Poster(QLabel):
+    def __init__(self, url, manager):
+        super().__init__("No thumbnail")
+        self.setFixedSize(240,135); self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("background:#252a32;color:#8f9aaa;border-radius:6px")
+        if url:
+            reply=manager.get(QNetworkRequest(QUrl(url)))
+            reply.finished.connect(lambda: self._loaded(reply))
+    def _loaded(self, reply):
+        pix=QPixmap(); pix.loadFromData(reply.readAll())
+        if not pix.isNull(): self.setPixmap(pix.scaled(self.size(),Qt.KeepAspectRatioByExpanding,Qt.SmoothTransformation))
+        reply.deleteLater()
+
+class MainWindow(QMainWindow):
+    def __init__(self,cfg,root,vlc,host,port):
+        super().__init__(); self.cfg=cfg; self.root=root; self.vlc=vlc
+        self.base=f"http://127.0.0.1:{port}"; self.net=QNetworkAccessManager(self)
+        self.setWindowTitle("StreamCore — VLC Media Server"); self.resize(1440,900); self.setMinimumSize(1050,680)
+        central=QWidget(); outer=QHBoxLayout(central); outer.setContentsMargins(0,0,0,0); outer.setSpacing(0)
+        nav=QListWidget(); nav.setFixedWidth(205); nav.addItems(["Home","Search","Library","Server","Settings"])
+        self.stack=QStackedWidget()
+        self.stack.addWidget(self._home()); self.stack.addWidget(self._search_page()); self.stack.addWidget(self._simple("Library","Scan and search indexed folders from the Search page.")); self.stack.addWidget(self._simple("Server","Windows host · VLC: "+(vlc or "Not detected"))); self.stack.addWidget(self._simple("Settings","Edit config.yaml. Add folders under paths.media_roots, then restart."))
+        outer.addWidget(nav); outer.addWidget(self.stack,1); self.setCentralWidget(central)
+        nav.currentRowChanged.connect(self.stack.setCurrentIndex); nav.setCurrentRow(0)
+        self.setStyleSheet("""
+        QMainWindow,QWidget{background:#11151b;color:#edf1f5;font-family:'Segoe UI';}
+        QListWidget{background:#191f27;border:0;padding:12px;color:#dce3eb;}
+        QListWidget::item{padding:14px;border-radius:6px;} QListWidget::item:selected{background:#303b49;}
+        QLineEdit,QComboBox{background:#202833;border:1px solid #394554;border-radius:8px;padding:10px;color:white;}
+        QPushButton{background:#2d3947;border:0;border-radius:7px;padding:10px 16px;color:white;}
+        QPushButton:hover{background:#405165;}
+        QFrame#posterCard{background:#1a2028;border:1px solid #2c3541;border-radius:9px;}
+        """)
+    def _home(self):
+        w=QWidget(); l=QVBoxLayout(w); l.addWidget(QLabel("STREAMCORE",styleSheet="font-size:30px;font-weight:700"))
+        l.addWidget(QLabel("Your media. One library. Every screen.",styleSheet="color:#9aa8b8;font-size:15px"))
+        row=QHBoxLayout(); q=QLineEdit(); q.setPlaceholderText("Search movies, videos, channels…"); b=QPushButton("Search")
+        b.clicked.connect(lambda:self._run_search(q.text(),"all")); row.addWidget(q,1); row.addWidget(b); l.addLayout(row)
+        scan=QPushButton("Scan configured media folders"); scan.clicked.connect(self._scan); l.addWidget(scan)
+        l.addStretch(); return w
+    def _search_page(self):
+        w=QWidget(); l=QVBoxLayout(w); top=QHBoxLayout()
+        self.query=QLineEdit(); self.query.setPlaceholderText("Search your library and YouTube…")
+        self.source=QComboBox(); self.source.addItems(["All sources","Local library","YouTube"])
+        b=QPushButton("Search"); b.clicked.connect(lambda:self._run_search(self.query.text(),["all","library","youtube"][self.source.currentIndex()]))
+        top.addWidget(self.query,1); top.addWidget(self.source); top.addWidget(b); l.addLayout(top)
+        self.results=QGridLayout(); self.results.setSpacing(16)
+        area=QWidget(); area.setLayout(self.results); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setWidget(area); l.addWidget(scroll)
+        self.result_area=area; self.empty=QLabel("Search to discover videos with poster thumbnails."); l.addWidget(self.empty)
+        return w
+    def _simple(self,title,desc):
+        w=QWidget(); l=QVBoxLayout(w); l.addWidget(QLabel(title,styleSheet="font-size:26px;font-weight:600")); l.addWidget(QLabel(desc)); l.addStretch(); return w
+    def _run_search(self,q,source):
+        if not q.strip(): return
+        self.stack.setCurrentIndex(1); self.query.setText(q); self.empty.setText("Searching…")
+        self.worker=SearchWorker(self.base,q,source); self.worker.done.connect(self._show_results); self.worker.start()
+    def _show_results(self,items,error):
+        while self.results.count():
+            item=self.results.takeAt(0); widget=item.widget()
+            if widget: widget.deleteLater()
+        if error: self.empty.setText("Search failed: "+error); return
+        self.empty.setText(f"{len(items)} results")
+        for i,item in enumerate(items):
+            card=QFrame(); card.setObjectName("posterCard"); v=QVBoxLayout(card)
+            v.addWidget(Poster(item.get("thumbnail"),self.net))
+            title=QLabel(item.get("title","Untitled")); title.setWordWrap(True); title.setStyleSheet("font-weight:600")
+            meta=QLabel(item.get("source","")); meta.setStyleSheet("color:#9aa8b8;font-size:11px")
+            v.addWidget(title); v.addWidget(meta)
+            btn=QPushButton("Open source" if item.get("kind")=="youtube" else "Play")
+            btn.clicked.connect(lambda checked=False,x=item:self._open_item(x)); v.addWidget(btn)
+            self.results.addWidget(card,i//4,i%4)
+    def _open_item(self,item):
+        if item.get("kind")=="youtube" and item.get("web_url"): QDesktopServices.openUrl(QUrl(item["web_url"]))
+        elif item.get("path_id") and self.vlc:
+            # Resolve the media path through the API rather than accepting a user-supplied filesystem path.
+            QDesktopServices.openUrl(QUrl(self.base+f"/api/media/{item['path_id']}/file"))
+        else: QMessageBox.information(self,"Playback","Install VLC and configure a local media folder. Online playback is not enabled in this foundation.")
+    def _scan(self):
+        try:
+            req=urllib.request.Request(self.base+"/api/library/scan",data=b"",method="POST")
+            with urllib.request.urlopen(req,timeout=120) as r: data=json.loads(r.read())
+            QMessageBox.information(self,"Library scan",str(data.get("data",{})))
+        except Exception as e: QMessageBox.warning(self,"Scan failed",str(e))
