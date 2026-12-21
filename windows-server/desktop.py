@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
             layout.addLayout(row)
 
         self.page_status = QLabel("Loading catalogue…")
-        self.page_status.setObjectName("muted")
+        self.page_status.setObjectName("catalogueStatus")
         layout.addWidget(self.page_status)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -241,7 +241,7 @@ class MainWindow(QMainWindow):
     def load_catalogue(self, name):
         page = self.pages[name]
         grid = page.findChild(QGridLayout)
-        status = page.findChild(QLabel, "muted")
+        status = page.findChild(QLabel, "catalogueStatus")
         if status:
             status.setText("Loading catalogue…")
         media_type = {"Movies": "movie", "Series": "series", "Web": "website", "Video": "video"}.get(name, "")
