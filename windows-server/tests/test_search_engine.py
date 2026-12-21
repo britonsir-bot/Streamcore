@@ -18,6 +18,10 @@ class SearchNormalizationTests(unittest.TestCase):
         rows = [{"web_url": "https://example.com/a#x"}, {"web_url": "https://example.com/a"}]
         self.assertEqual(len(deduplicate(rows)), 1)
 
+    def test_preserves_local_results_without_web_urls(self):
+        rows = [{"id": "local:1", "web_url": None}, {"id": "local:2", "web_url": None}]
+        self.assertEqual(len(deduplicate(rows)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
