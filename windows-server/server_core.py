@@ -24,9 +24,20 @@ CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE 
 CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
 """
 
+@contextmanager
+def sqlite_connection(path: Path):
+    """Commit/rollback a SQLite transaction and always release the file handle."""
+    con = sqlite3.connect(path, timeout=15)
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
+
+
 def initialize_db(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(path) as con:
+    with sqlite_connection(path) as con:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
         # Forward-compatible migration for databases created by earlier V6 builds.
