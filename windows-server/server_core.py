@@ -138,6 +138,31 @@ def create_app(cfg, root: Path, db_path: Path):
                 pass
         return {"ok": True, "data": {"query": q, "results": results, "count": len(results)}}
 
+    @api.get("/api/resolve/youtube/{video_id}")
+    def resolve_youtube(video_id: str):
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+            raise HTTPException(400, "Invalid YouTube video identifier")
+        try:
+            command = ["yt-dlp", "--no-warnings", "--no-playlist",
+                       "-f", "best[height<=1080]/best", "--dump-single-json",
+                       f"https://www.youtube.com/watch?v={video_id}"]
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=40, check=False)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                raise HTTPException(502, "The source did not provide a playable public stream")
+            info = json.loads(proc.stdout)
+            stream_url = info.get("url")
+            if not stream_url:
+                raise HTTPException(502, "No direct stream URL was returned")
+            return {"ok": True, "data": {"title": info.get("title"), "stream_url": stream_url,
+                                         "duration": info.get("duration")}}
+        except FileNotFoundError:
+            raise HTTPException(503, "yt-dlp is not installed")
+        except subprocess.TimeoutExpired:
+            raise HTTPException(504, "Provider resolution timed out")
+        except json.JSONDecodeError:
+            raise HTTPException(502, "Provider returned invalid metadata")
+
     @api.get("/api/media/{media_id}/file")
     def media_file(media_id: int, request: Request):
         with db() as con:
