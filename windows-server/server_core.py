@@ -111,9 +111,9 @@ def create_app(cfg, root: Path, db_path: Path):
     def providers():
         return {"ok": True, "data": {"providers": [
             {"id": "local", "name": "Local library", "enabled": True},
-            {"id": "ddgs", "name": "Web metasearch", "enabled": True},
+            {"id": "ddgs", "name": "Web metasearch", "enabled": bool(cfg.get("search", {}).get("web_search_enabled", True))},
             {"id": "youtube", "name": "YouTube", "enabled": bool(cfg.get("search", {}).get("online_youtube_enabled", True))},
-            {"id": "crawler", "name": "Public-page metadata crawler", "enabled": True},
+            {"id": "crawler", "name": "Public-page metadata crawler", "enabled": bool(cfg.get("crawler", {}).get("enabled", True))},
         ]}}
 
     @api.get("/api/search")
@@ -132,7 +132,7 @@ def create_app(cfg, root: Path, db_path: Path):
                         "thumbnail": base + "/api/thumbnails/" + row["thumbnail"] if row["thumbnail"] else None,
                         "duration": None, "size": row["size"], "playable": p.is_file(),
                         "playback_method": "local_stream", "path_id": row["id"], "web_url": None, "description": ""})
-        if source in ("all", "web", "video", "image", "news"):
+        if source in ("all", "web", "video", "image", "news") and cfg.get("search", {}).get("web_search_enabled", True):
             category = type if type in {"text", "video", "image", "news"} else (source if source in {"video", "image", "news"} else "text")
             web_results, web_warnings = search_web(q, category, limit)
             results.extend(web_results)
@@ -146,6 +146,8 @@ def create_app(cfg, root: Path, db_path: Path):
 
     @api.post("/api/crawler/inspect")
     def crawler_inspect(payload: dict):
+        if not cfg.get("crawler", {}).get("enabled", True):
+            raise HTTPException(503, "Metadata crawler is disabled in config.yaml.")
         url = str(payload.get("url", "")).strip()
         if not url:
             raise HTTPException(400, "A URL is required.")
