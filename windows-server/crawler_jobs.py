@@ -56,22 +56,34 @@ class CrawlerWorker:
                 "WHERE enabled=1 AND next_crawl_at IS NOT NULL AND next_crawl_at<=CURRENT_TIMESTAMP"
             ).fetchall()
             for source in due:
-                active = con.execute(
-                    "SELECT 1 FROM crawl_jobs WHERE source_id=? AND url=? AND status IN ('pending','running') LIMIT 1",
-                    (source["id"], source["url"]),
-                ).fetchone()
-                if not active:
-                    con.execute(
-                        "INSERT INTO crawl_jobs(source_id,url,depth,status,attempts,max_attempts) "
-                        "VALUES(?,?,0,'pending',0,?)",
-                        (source["id"], source["url"], self.max_attempts),
-                    )
-                    con.execute(
-                        "INSERT INTO crawl_seen_urls(source_id,url,depth) VALUES(?,?,0) "
-                        "ON CONFLICT(source_id,url) DO UPDATE SET last_queued_at=CURRENT_TIMESTAMP",
-                        (source["id"], source["url"]),
-                    )
                 hours = max(1, min(24 * 365, int(source["recrawl_interval_hours"] or 24)))
+                con.execute(
+                    "INSERT OR IGNORE INTO crawl_seen_urls(source_id,url,depth) VALUES(?,?,0)",
+                    (source["id"], source["url"]),
+                )
+                stale_urls = con.execute(
+                    "SELECT url,depth FROM crawl_seen_urls WHERE source_id=? "
+                    "AND (last_crawled_at IS NULL OR last_crawled_at<=datetime('now', ?)) "
+                    "ORDER BY depth,url",
+                    (source["id"], f"-{hours} hours"),
+                ).fetchall()
+                for seen in stale_urls:
+                    active = con.execute(
+                        "SELECT 1 FROM crawl_jobs WHERE source_id=? AND url=? "
+                        "AND status IN ('pending','running') LIMIT 1",
+                        (source["id"], seen["url"]),
+                    ).fetchone()
+                    if not active:
+                        con.execute(
+                            "INSERT INTO crawl_jobs(source_id,url,depth,status,attempts,max_attempts) "
+                            "VALUES(?,?,?,'pending',0,?)",
+                            (source["id"], seen["url"], seen["depth"], self.max_attempts),
+                        )
+                        con.execute(
+                            "UPDATE crawl_seen_urls SET last_queued_at=CURRENT_TIMESTAMP "
+                            "WHERE source_id=? AND url=?",
+                            (source["id"], seen["url"]),
+                        )
                 con.execute(
                     "UPDATE crawl_sources SET next_crawl_at=datetime('now', ?) WHERE id=?",
                     (f"+{hours} hours", source["id"]),
@@ -155,6 +167,11 @@ class CrawlerWorker:
                     con.execute(
                         "UPDATE crawl_sources SET last_crawled_at=CURRENT_TIMESTAMP WHERE id=?",
                         (source["id"],),
+                    )
+                    con.execute(
+                        "UPDATE crawl_seen_urls SET last_crawled_at=CURRENT_TIMESTAMP "
+                        "WHERE source_id=? AND url=?",
+                        (source["id"], job["url"]),
                     )
                     next_depth = int(job["depth"] or 0) + 1
                     max_depth = max(0, int(source["max_depth"]))
