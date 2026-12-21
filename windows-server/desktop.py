@@ -13,7 +13,7 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkRequest
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
     QLabel, QScrollArea, QGridLayout, QFrame, QListWidget, QStackedWidget,
-    QMessageBox, QComboBox, QTabWidget, QFormLayout, QSpinBox, QTextEdit
+    QMessageBox, QComboBox, QTabWidget, QFormLayout, QSpinBox, QTextEdit, QTimer
 )
 
 
@@ -140,7 +140,7 @@ class MainWindow(QMainWindow):
         if name in ("Home", "Discover", "Movies", "Series", "Web", "Video", "My Library"):
             return self._catalogue_page(name)
         if name == "History":
-            return self._placeholder(name, "Your viewing history and resume positions will appear here once playback tracking is enabled.")
+            return self._history_page()
         if name == "Downloads and Tasks":
             return self._placeholder(name, "Download and background task management will be connected to the task service.")
         if name == "VLC Playback":
@@ -149,6 +149,30 @@ class MainWindow(QMainWindow):
             return self._placeholder(name, f"Local StreamCore API: {self.base}\nUse this area for server health, catalogue counts and service status.")
         return self._placeholder(name, "Application configuration is stored in windows-server/config.yaml.")
 
+    def _history_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 26, 32, 24)
+        self._heading(layout, "History", "Resume local media or revisit completed sessions.")
+        self.history_status = QLabel("Loading playback history…")
+        self.history_status.setObjectName("muted")
+        layout.addWidget(self.history_status)
+        body = QWidget()
+        self.history_grid = QGridLayout(body)
+        layout.addWidget(body, 1)
+        return page
+
+    def load_history(self):
+        self._request("/api/history?limit=100", callback=self._history_loaded)
+
+    def _history_loaded(self, data, error):
+        self._clear_cards(self.history_grid)
+        if error:
+            self.history_status.setText("History unavailable: " + error)
+            return
+        items = data.get("items", [])
+        self.history_status.setText(str(len(items)) + " viewing records")
+        self._render_catalogue(self.history_grid, self.history_status, items, "")
     def _placeholder(self, name, description):
         page = QWidget()
         layout = QVBoxLayout(page)
