@@ -173,6 +173,37 @@ class MainWindow(QMainWindow):
         items = data.get("items", [])
         self.history_status.setText(str(len(items)) + " viewing records")
         self._render_catalogue(self.history_grid, self.history_status, items, "")
+    def _vlc_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(32, 26, 32, 24)
+        self._heading(layout, "VLC Playback", "Control the active local VLC session.")
+        self.vlc_status = QLabel("No active playback session.")
+        self.vlc_status.setObjectName("muted")
+        layout.addWidget(self.vlc_status)
+        controls = QHBoxLayout()
+        for label, command in (("Play", "play"), ("Pause / Resume", "pause"), ("Stop", "stop"),
+                               ("Back 10s", "seek -10"), ("Forward 10s", "seek +10")):
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, cmd=command: self._vlc_control(cmd))
+            controls.addWidget(button)
+        controls.addStretch()
+        layout.addLayout(controls)
+        self.vlc_timer = QTimer(self)
+        self.vlc_timer.setInterval(5000)
+        self.vlc_timer.timeout.connect(self._poll_vlc)
+        layout.addStretch()
+        return page
+
+    def refresh_vlc_page(self):
+        if not hasattr(self, "vlc_status"):
+            return
+        process = getattr(self, "vlc_process", None)
+        if process and process.poll() is None:
+            self.vlc_status.setText("VLC session active: " + getattr(self, "active_title", "Media"))
+        else:
+            self.vlc_status.setText("No active playback session.")
+
     def _placeholder(self, name, description):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -321,10 +352,39 @@ class MainWindow(QMainWindow):
             desc = QLabel(item.get("site_name") or item.get("provider") or item.get("media_type") or "Catalogue")
             desc.setObjectName("muted")
             box.addWidget(desc)
-            action = QPushButton("Open source")
-            action.clicked.connect(lambda checked=False, url=item.get("url") or item.get("source_url"): self.open_url(url))
+            action = QPushButton("Details")
+            action.clicked.connect(lambda checked=False, value=item: self.show_media_details(value))
             box.addWidget(action)
             grid.addWidget(card, index // 4, index % 4)
+
+    def show_media_details(self, item):
+        if item.get("kind") == "local" and item.get("path_id"):
+            self._request("/api/media/" + str(item["path_id"]),
+                          callback=lambda data, error: self._show_details(data, error, item))
+        else:
+            self._show_details(item, "", item)
+
+    def _show_details(self, data, error, fallback):
+        if error:
+            QMessageBox.warning(self, "Media details", error)
+            return
+        item = data or fallback
+        title = item.get("title") or "Untitled"
+        position = float(item.get("position_seconds") or 0)
+        duration = float(item.get("duration_seconds") or 0)
+        state = "Completed" if item.get("completed") else ("Resume available" if position > 0 else "Not started")
+        message = title + "\n\n" + (item.get("description") or "No description available.")
+        message += "\n\nPlayback: " + state
+        if duration:
+            message += "\nProgress: " + str(int(position)) + " / " + str(int(duration)) + " seconds"
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Media details")
+        dialog.setText(message)
+        play = dialog.addButton("Play / Resume", QMessageBox.AcceptRole)
+        dialog.addButton(QMessageBox.Close)
+        dialog.exec()
+        if dialog.clickedButton() is play:
+            self.open_result(item)
 
     def run_search(self, query):
         if not query.strip():
@@ -362,11 +422,48 @@ class MainWindow(QMainWindow):
     def open_result(self, item):
         if item.get("kind") == "local" and item.get("path_id") and self.vlc:
             try:
-                subprocess.Popen([self.vlc, self.base + f"/api/media/{item['path_id']}/file"], close_fds=True)
+                process = getattr(self, "vlc_process", None)
+                if process and process.poll() is None:
+                    self._vlc_command("stop")
+                self.active_media = item
+                self.active_title = item.get("title") or "Media"
+                self.vlc_process = subprocess.Popen(
+                    [self.vlc, "--extraintf", "rc", "--rc-host", "127.0.0.1:4212",
+                     self.base + f"/api/media/{item['path_id']}/file"], close_fds=True)
+                if hasattr(self, "vlc_timer"):
+                    self.vlc_timer.start()
+                if hasattr(self, "vlc_status"):
+                    self.vlc_status.setText("Playing: " + self.active_title)
             except OSError as exc:
                 QMessageBox.warning(self, "VLC launch failed", str(exc))
         else:
             self.open_url(item.get("web_url") or item.get("url"))
+
+    def _vlc_command(self, command):
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", 4212), timeout=1.0) as conn:
+                conn.sendall((command + chr(10)).encode("utf-8"))
+                conn.settimeout(0.2)
+                try:
+                    return conn.recv(4096).decode("utf-8", "ignore")
+                except OSError:
+                    return ""
+        except OSError:
+            return ""
+
+    def _vlc_control(self, command):
+        process = getattr(self, "vlc_process", None)
+        if not process or process.poll() is not None:
+            self.vlc_status.setText("No active VLC session.")
+            return
+        self._vlc_command(command)
+        self.vlc_status.setText("VLC command sent: " + command)
+
+    def _poll_vlc(self):
+        if getattr(self, "active_media", None):
+            self._vlc_command("get_time")
+            self._vlc_command("get_length")
 
     def open_url(self, url):
         if url:
