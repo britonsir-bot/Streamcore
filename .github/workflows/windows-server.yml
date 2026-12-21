@@ -1,0 +1,31 @@
+name: Windows Media Server CI
+
+on:
+  push:
+    branches: [main, feature/**]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+          cache: pip
+          cache-dependency-path: windows-server/requirements-dev.txt
+      - name: Install dependencies
+        working-directory: windows-server
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile Python modules
+        working-directory: windows-server
+        run: python -m compileall -q .
+      - name: Run API and database tests
+        working-directory: windows-server
+        run: python -m unittest discover -s tests -v
