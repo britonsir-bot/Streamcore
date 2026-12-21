@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from search_engine import deduplicate, search_web, search_youtube
 from crawler import inspect_public_page
+from crawler_jobs import CrawlerWorker, enqueue_url
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media(
@@ -14,6 +15,12 @@ CREATE TABLE IF NOT EXISTS media(
  indexed_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS media_title_idx ON media(title COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS crawl_sources(id INTEGER PRIMARY KEY,url TEXT NOT NULL UNIQUE,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT);
+CREATE TABLE IF NOT EXISTS crawl_jobs(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','completed','failed')),attempts INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT);
+CREATE INDEX IF NOT EXISTS crawl_jobs_status_idx ON crawl_jobs(status,id);
+CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE NOCASE);
+CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
 """
 
 def initialize_db(path: Path):
@@ -35,6 +42,18 @@ def find_vlc(configured="auto"):
 
 def create_app(cfg, root: Path, db_path: Path):
     api = FastAPI(title="StreamCore Media Server", version="6.0.0")
+    crawl_cfg = cfg.get("crawler", {})
+    crawler_worker = CrawlerWorker(db_path, interval_seconds=crawl_cfg.get("poll_seconds", 5),
+                                   max_attempts=crawl_cfg.get("max_attempts", 3))
+
+    @api.on_event("startup")
+    def start_crawler_worker():
+        if crawl_cfg.get("enabled", True) and crawl_cfg.get("worker_enabled", True):
+            crawler_worker.start()
+
+    @api.on_event("shutdown")
+    def stop_crawler_worker():
+        crawler_worker.stop()
     roots = [Path(p).expanduser().resolve() for p in cfg.get("paths", {}).get("media_roots", [])]
     thumbs = (root / cfg.get("paths", {}).get("thumbnails", "data/thumbnails")).resolve()
     thumbs.mkdir(parents=True, exist_ok=True)
