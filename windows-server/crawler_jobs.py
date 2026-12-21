@@ -37,9 +37,13 @@ class CrawlerWorker:
 
     def _run(self):
         while not self._stop.is_set():
-            worked = self.run_once()
-            if not worked:
+            try:
+                worked = self.run_once()
+            except Exception:
+                # Keep the service alive if SQLite is temporarily unavailable.
                 self._stop.wait(self.interval_seconds)
+                continue
+            self._stop.wait(1 if worked else self.interval_seconds)
 
     def run_once(self) -> bool:
         con = self._connect()
