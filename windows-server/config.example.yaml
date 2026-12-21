@@ -13,7 +13,13 @@ vlc:
   executable: auto
 search:
   online_youtube_enabled: true
+  web_search_enabled: true
+  default_category: all
   max_results: 24
+crawler:
+  enabled: true
+  max_page_bytes: 3000000
+  follow_redirects: false
 security:
   # LAN mode is intended for a trusted private network only.
   authentication_enabled: false
