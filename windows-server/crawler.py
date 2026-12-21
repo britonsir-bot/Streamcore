@@ -133,7 +133,7 @@ def inspect_public_page(url: str, max_links: int = 40) -> dict:
 
     links, seen = [], set()
     origin = url_origin(final_url)
-    for tag in soup.find_all("a", href=True):
+    for tag in (soup.find_all("a", href=True) if int(max_links) > 0 else []):
         href = str(tag.get("href", "")).strip()
         if not href or href.startswith(("#", "mailto:", "javascript:", "data:", "tel:")):
             continue
