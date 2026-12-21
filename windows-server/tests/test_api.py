@@ -41,6 +41,49 @@ class MediaApiTests(unittest.TestCase):
             self.assertEqual(client.get("/api/crawler/sources").json()["data"]["sources"], [])
             self.assertEqual(client.get("/api/catalogue").json()["data"]["items"], [])
 
+    def test_home_feed_and_playback_history_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            media_root = root / "media"
+            media_root.mkdir()
+            video = media_root / "resume.mp4"
+            video.write_bytes(b"streamcore-test-video")
+            db = root / "data" / "test.db"
+            initialize_db(db)
+            cfg = {"paths": {"media_roots": [str(media_root)], "thumbnails": "thumbs"},
+                   "search": {"online_youtube_enabled": False, "web_search_enabled": False},
+                   "crawler": {"enabled": False, "worker_enabled": False}}
+            client = TestClient(create_app(cfg, root, db))
+            scan = client.post("/api/library/scan")
+            self.assertEqual(scan.status_code, 200)
+            media_id = client.get("/api/library/items").json()["data"]["items"][0]["id"]
+
+            initial_home = client.get("/api/home").json()["data"]
+            self.assertEqual(len(initial_home["recently_added"]), 1)
+            self.assertEqual(initial_home["continue_watching"], [])
+
+            saved = client.post("/api/history/progress", json={
+                "media_id": media_id, "position_seconds": 125, "duration_seconds": 900,
+            })
+            self.assertEqual(saved.status_code, 200)
+            self.assertFalse(saved.json()["data"]["completed"])
+
+            history = client.get("/api/history").json()["data"]["items"]
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["position_seconds"], 125)
+            self.assertEqual(history[0]["title"], "resume")
+
+            home = client.get("/api/home").json()["data"]
+            self.assertEqual(home["continue_watching"][0]["position_seconds"], 125)
+            detail = client.get(f"/api/media/{media_id}").json()["data"]
+            self.assertEqual(detail["position_seconds"], 125)
+
+            completed = client.post("/api/history/progress", json={
+                "media_id": media_id, "position_seconds": 880, "duration_seconds": 900,
+            })
+            self.assertTrue(completed.json()["data"]["completed"])
+            self.assertEqual(client.get("/api/home").json()["data"]["continue_watching"], [])
+
     def test_source_registration_persists_crawl_policy(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
