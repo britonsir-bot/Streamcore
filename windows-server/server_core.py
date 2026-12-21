@@ -1,9 +1,8 @@
 from __future__ import annotations
-import json, sqlite3, subprocess, shutil, mimetypes
+import hashlib, json, mimetypes, shutil, sqlite3, subprocess
 from pathlib import Path
-from urllib.parse import quote
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media(
@@ -36,11 +35,18 @@ def create_app(cfg, root: Path, db_path: Path):
     roots = [Path(p).expanduser().resolve() for p in cfg.get("paths", {}).get("media_roots", [])]
     thumbs = (root / cfg.get("paths", {}).get("thumbnails", "data/thumbnails")).resolve()
     thumbs.mkdir(parents=True, exist_ok=True)
+    ffmpeg = shutil.which("ffmpeg")
 
     def db():
         con = sqlite3.connect(db_path)
         con.row_factory = sqlite3.Row
         return con
+
+    def safe_media_path(raw):
+        path = Path(raw).resolve()
+        if not any(path == r or r in path.parents for r in roots) or not path.is_file():
+            raise HTTPException(403, "Media path is outside configured roots")
+        return path
 
     @api.get("/api/health")
     def health():
@@ -48,11 +54,13 @@ def create_app(cfg, root: Path, db_path: Path):
 
     @api.get("/api/config")
     def public_config():
-        return {"ok": True, "data": {"media_roots": [str(p) for p in roots], "online_search": bool(cfg.get("search", {}).get("online_youtube_enabled", True))}}
+        return {"ok": True, "data": {"online_search": bool(cfg.get("search", {}).get("online_youtube_enabled", True)),
+                                     "media_roots_count": len(roots)}}
 
     @api.post("/api/library/scan")
     def scan():
-        if not roots: return {"ok": True, "data": {"indexed": 0, "message": "Add folders to paths.media_roots in config.yaml first."}}
+        if not roots:
+            return {"ok": True, "data": {"indexed": 0, "message": "Add folders to paths.media_roots in config.yaml first."}}
         count = 0
         allowed = {".mp4",".mkv",".avi",".mov",".webm",".m4v",".mp3",".flac",".wav",".m4a"}
         with db() as con:
@@ -61,25 +69,49 @@ def create_app(cfg, root: Path, db_path: Path):
                 for path in folder.rglob("*"):
                     try:
                         if not path.is_file() or path.suffix.lower() not in allowed: continue
-                        stat = path.stat()
-                        con.execute("INSERT INTO media(path,title,size,mtime) VALUES(?,?,?,?) ON CONFLICT(path) DO UPDATE SET title=excluded.title,size=excluded.size,mtime=excluded.mtime",
-                                    (str(path), path.stem, stat.st_size, stat.st_mtime))
+                        resolved = path.resolve()
+                        if not any(resolved == r or r in resolved.parents for r in roots): continue
+                        stat = resolved.stat()
+                        thumb_name = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest() + ".jpg"
+                        thumb_path = thumbs / thumb_name
+                        thumb_rel = thumb_name if thumb_path.is_file() else None
+                        if ffmpeg and resolved.suffix.lower() not in {".mp3",".flac",".wav",".m4a"} and not thumb_path.exists():
+                            try:
+                                subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-ss","00:00:08",
+                                    "-i",str(resolved),"-frames:v","1","-vf","scale=480:-2","-y",str(thumb_path)],
+                                    capture_output=True,timeout=25,check=False)
+                                if thumb_path.is_file(): thumb_rel = thumb_name
+                            except (subprocess.TimeoutExpired, OSError): pass
+                        con.execute("""INSERT INTO media(path,title,size,mtime,thumbnail) VALUES(?,?,?,?,?)
+                            ON CONFLICT(path) DO UPDATE SET title=excluded.title,size=excluded.size,
+                            mtime=excluded.mtime,thumbnail=excluded.thumbnail""",
+                            (str(resolved), resolved.stem, stat.st_size, stat.st_mtime, thumb_rel))
                         count += 1
-                    except (OSError, PermissionError): continue
-        return {"ok": True, "data": {"indexed": count}}
+                    except OSError: continue
+        return {"ok": True, "data": {"indexed": count, "thumbnail_extraction": bool(ffmpeg)}}
+
+    @api.get("/api/thumbnails/{name}")
+    def thumbnail(name: str):
+        if Path(name).name != name or not name.endswith(".jpg"):
+            raise HTTPException(400, "Invalid thumbnail name")
+        path = (thumbs / name).resolve()
+        if path.parent != thumbs or not path.is_file(): raise HTTPException(404, "Thumbnail not found")
+        return FileResponse(path, media_type="image/jpeg")
 
     @api.get("/api/search")
-    def search(q: str = Query(min_length=1), source: str = "all", limit: int = 24):
+    def search(request: Request, q: str = Query(min_length=1), source: str = "all", limit: int = 24):
         limit = max(1, min(limit, 48))
         results = []
+        base = str(request.base_url).rstrip("/")
         if source in ("all", "library"):
             with db() as con:
-                rows = con.execute("SELECT id,title,path,size FROM media WHERE title LIKE ? ORDER BY title LIMIT ?", (f"%{q}%", limit)).fetchall()
+                rows = con.execute("SELECT id,title,path,size,thumbnail FROM media WHERE title LIKE ? ORDER BY title LIMIT ?",
+                                   (f"%{q}%", limit)).fetchall()
                 for row in rows:
                     p = Path(row["path"])
                     results.append({"id": f"local:{row['id']}", "title": row["title"], "source": "Local library",
-                        "kind": "local", "thumbnail": None, "duration": None, "size": row["size"],
-                        "playable": p.is_file(), "path_id": row["id"]})
+                        "kind": "local", "thumbnail": f"{base}/api/thumbnails/{row['thumbnail']}" if row["thumbnail"] else None,
+                        "duration": None, "size": row["size"], "playable": p.is_file(), "path_id": row["id"]})
         if source in ("all", "youtube") and cfg.get("search", {}).get("online_youtube_enabled", True):
             try:
                 command = ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
@@ -101,25 +133,50 @@ def create_app(cfg, root: Path, db_path: Path):
         return {"ok": True, "data": {"query": q, "results": results, "count": len(results)}}
 
     @api.get("/api/media/{media_id}/file")
-    def media_file(media_id: int):
+    def media_file(media_id: int, request: Request):
         with db() as con:
             row = con.execute("SELECT path FROM media WHERE id=?", (media_id,)).fetchone()
         if not row: raise HTTPException(404, "Media not found")
-        path = Path(row["path"]).resolve()
-        if not any(path == r or r in path.parents for r in roots) or not path.is_file():
-            raise HTTPException(403, "Media path is outside configured roots")
+        path = safe_media_path(row["path"])
         size = path.stat().st_size
-        range_header = None
-        from fastapi import Request
-        # StreamingResponse supports the full file; browser range support is added in the next streaming hardening step.
-        return StreamingResponse(open(path, "rb"), media_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                                 headers={"Content-Length": str(size), "Accept-Ranges": "bytes"})
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        range_value = request.headers.get("range")
+        if range_value:
+            try:
+                unit, spec = range_value.split("=", 1)
+                if unit != "bytes": raise ValueError()
+                first, last = spec.split("-", 1)
+                start = int(first) if first else max(0, size - int(last))
+                end = int(last) + start if first and last and int(last) < 0 else (int(last) if last else size - 1)
+                if start < 0 or end < start or start >= size: raise ValueError()
+                end = min(end, size - 1)
+            except ValueError:
+                raise HTTPException(416, "Invalid byte range", headers={"Content-Range": f"bytes */{size}"})
+            length = end - start + 1
+            def partial():
+                with path.open("rb") as stream:
+                    stream.seek(start)
+                    remaining = length
+                    while remaining:
+                        chunk = stream.read(min(1024 * 1024, remaining))
+                        if not chunk: break
+                        remaining -= len(chunk)
+                        yield chunk
+            return StreamingResponse(partial(), status_code=206, media_type=mime,
+                headers={"Content-Range": f"bytes {start}-{end}/{size}", "Accept-Ranges": "bytes",
+                         "Content-Length": str(length)})
+        def full():
+            with path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024): yield chunk
+        return StreamingResponse(full(), media_type=mime,
+            headers={"Content-Length": str(size), "Accept-Ranges": "bytes"})
 
     @api.get("/api/media/{media_id}")
     def media_detail(media_id: int):
         with db() as con:
             row = con.execute("SELECT id,title,size,path FROM media WHERE id=?", (media_id,)).fetchone()
         if not row: raise HTTPException(404, "Media not found")
+        safe_media_path(row["path"])
         return {"ok": True, "data": {"id": row["id"], "title": row["title"], "size": row["size"]}}
 
     return api
