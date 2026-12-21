@@ -187,7 +187,11 @@ class MainWindow(QMainWindow):
         page = self.pages.get(name)
         if page is not None:
             self.stack.setCurrentWidget(page)
-            if name in ("Home", "Discover", "Movies", "Series", "Web", "Video", "My Library"):
+            if name == "Home":
+                self.load_home()
+            elif name == "History":
+                self.load_history()
+            elif name in ("Discover", "Movies", "Series", "Web", "Video", "My Library"):
                 self.load_catalogue(name)
             elif name == "Crawler Manager":
                 self.refresh_crawler()
@@ -208,14 +212,21 @@ class MainWindow(QMainWindow):
             search_row.addWidget(search)
             layout.addLayout(search_row)
             if name == "Home":
-                hero = QFrame()
-                hero.setObjectName("contentCard")
-                hero_layout = QVBoxLayout(hero)
-                hero_title = QLabel("Everything you want to watch, in one place.")
-                hero_title.setStyleSheet("font-size:22px;font-weight:650;")
-                hero_layout.addWidget(hero_title)
-                hero_layout.addWidget(QLabel("Browse your library and discover content indexed from your enabled sources."))
-                layout.addWidget(hero)
+                self.home_status = QLabel("Loading your streaming home…")
+                self.home_status.setObjectName("muted")
+                layout.addWidget(self.home_status)
+                self.home_grids = {}
+                for key, heading in (("continue_watching", "Continue Watching"), ("recently_added", "Recently Added"), ("recently_discovered", "Recently Discovered")):
+                    shelf = QWidget()
+                    shelf_layout = QVBoxLayout(shelf)
+                    shelf_layout.setContentsMargins(0, 4, 0, 4)
+                    shelf_title = QLabel(heading)
+                    shelf_title.setStyleSheet("font-size:18px;font-weight:650;")
+                    shelf_layout.addWidget(shelf_title)
+                    shelf_grid = QGridLayout()
+                    shelf_layout.addLayout(shelf_grid)
+                    self.home_grids[key] = shelf_grid
+                    layout.addWidget(shelf)
         elif name == "My Library":
             row = QHBoxLayout()
             scan = QPushButton("Scan media folders")
@@ -244,6 +255,17 @@ class MainWindow(QMainWindow):
         layout.addWidget(scroll, 1)
         page.setProperty("streamcore_page", name)
         return page
+
+    def load_home(self):
+        self._request("/api/home", callback=self._home_loaded)
+
+    def _home_loaded(self, data, error):
+        if error:
+            self.home_status.setText("Home feed unavailable: " + error)
+            return
+        for key in ("continue_watching", "recently_added", "recently_discovered"):
+            self._render_catalogue(self.home_grids[key], self.home_status, data.get(key, []), "")
+        self.home_status.setText("Your personal catalogue")
 
     def _page_description(self, name):
         return {
