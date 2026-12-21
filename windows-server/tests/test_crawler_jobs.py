@@ -1,6 +1,19 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
+
+
+@contextmanager
+def sqlite_connection(path):
+    con = sqlite3.connect(path)
+    try:
+        with con:
+            yield con
+    finally:
+        con.close()
+
+
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,7 +47,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         worker = CrawlerWorker(self.db_path, interval_seconds=2)
         with patch("crawler_jobs.inspect_public_page", return_value=metadata):
             self.assertTrue(worker.run_once())
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             job = con.execute("SELECT status,attempts FROM crawl_jobs WHERE id=?", (job_id,)).fetchone()
             page = con.execute("SELECT title,canonical_url,site_name,author,duration_seconds,keywords,language FROM catalogue_pages").fetchone()
         self.assertEqual(job, ("completed", 1))
@@ -45,13 +58,13 @@ class PersistentCrawlerTests(unittest.TestCase):
         worker = CrawlerWorker(self.db_path, interval_seconds=2)
         with patch("crawler_jobs.inspect_public_page", side_effect=ValueError("robots disallow")):
             self.assertTrue(worker.run_once())
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             job = con.execute("SELECT status,error FROM crawl_jobs WHERE id=?", (job_id,)).fetchone()
         self.assertEqual(job[0], "failed")
         self.assertIn("robots disallow", job[1])
 
     def test_discovery_is_same_origin_depth_and_page_bounded(self):
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             cur = con.execute(
                 "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
                 "VALUES(?,?,?,?,?,?,datetime('now','+1 day'))",
@@ -70,7 +83,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         with patch("crawler_jobs.inspect_public_page", return_value=metadata), \
              patch("crawler_jobs.validate_public_url", side_effect=lambda value: value):
             worker.run_once()
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             jobs = con.execute(
                 "SELECT url,depth FROM crawl_jobs WHERE source_id=? ORDER BY id", (source_id,)
             ).fetchall()
@@ -87,7 +100,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         self.assertEqual(len(seen), 3)
 
     def test_duplicate_discovery_is_not_queued_twice(self):
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             source_id = con.execute(
                 "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
                 "VALUES(?,?,?,?,?,?,datetime('now','+1 day'))",
@@ -103,7 +116,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         with patch("crawler_jobs.inspect_public_page", return_value=metadata), \
              patch("crawler_jobs.validate_public_url", side_effect=lambda value: value):
             worker.run_once()
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             count = con.execute(
                 "SELECT COUNT(*) FROM crawl_jobs WHERE source_id=? AND url='https://example.com/a'",
                 (source_id,),
@@ -111,7 +124,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         self.assertEqual(count, 1)
 
     def test_due_source_is_scheduled_for_recrawl(self):
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             source_id = con.execute(
                 "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
                 "VALUES(?,?,?,?,?,?,datetime('now','-1 hour'))",
@@ -123,7 +136,7 @@ class PersistentCrawlerTests(unittest.TestCase):
             "title": "Root", "description": "", "discovered_links": [],
         }):
             self.assertTrue(worker.run_once())
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             row = con.execute(
                 "SELECT status,depth FROM crawl_jobs WHERE source_id=? ORDER BY id DESC LIMIT 1",
                 (source_id,),
@@ -135,7 +148,7 @@ class PersistentCrawlerTests(unittest.TestCase):
         self.assertIsNotNone(next_at)
 
     def test_due_source_refreshes_all_stale_discovered_pages(self):
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             source_id = con.execute(
                 "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
                 "VALUES(?,?,?,?,?,?,datetime('now','-1 hour'))",
@@ -157,7 +170,7 @@ class PersistentCrawlerTests(unittest.TestCase):
             "title": "Root", "description": "", "discovered_links": [],
         }):
             self.assertTrue(worker.run_once())
-        with sqlite3.connect(self.db_path) as con:
+        with sqlite_connection(self.db_path) as con:
             child = con.execute(
                 "SELECT status,depth FROM crawl_jobs WHERE source_id=? AND url=?",
                 (source_id, "https://example.com/old-article"),
