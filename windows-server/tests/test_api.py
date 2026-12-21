@@ -1,7 +1,11 @@
-import tempfile, unittest
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 from server_core import create_app, initialize_db
+
 
 class MediaApiTests(unittest.TestCase):
     def test_scan_search_and_http_ranges(self):
@@ -32,6 +36,53 @@ class MediaApiTests(unittest.TestCase):
             self.assertEqual(client.get("/api/crawler/jobs").status_code, 200)
             self.assertEqual(client.get("/api/crawler/sources").json()["data"]["sources"], [])
             self.assertEqual(client.get("/api/catalogue").json()["data"]["items"], [])
+
+    def test_source_registration_persists_crawl_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "data" / "test.db"
+            initialize_db(db)
+            cfg = {"paths": {"media_roots": [], "thumbnails": "thumbs"},
+                   "search": {"online_youtube_enabled": False, "web_search_enabled": False},
+                   "crawler": {"enabled": True, "worker_enabled": False}}
+            client = TestClient(create_app(cfg, root, db))
+            payload = {
+                "url": "https://example.com/",
+                "label": "Example",
+                "max_depth": 3,
+                "max_pages": 75,
+                "max_links_per_page": 12,
+                "recrawl_interval_hours": 48,
+            }
+            with patch("crawler.validate_public_url", side_effect=lambda value: value):
+                response = client.post("/api/crawler/sources", json=payload)
+            self.assertEqual(response.status_code, 200)
+            source = client.get("/api/crawler/sources").json()["data"]["sources"][0]
+            self.assertEqual(source["max_depth"], 3)
+            self.assertEqual(source["max_pages"], 75)
+            self.assertEqual(source["max_links_per_page"], 12)
+            self.assertEqual(source["recrawl_interval_hours"], 48)
+            self.assertIsNotNone(source["next_crawl_at"])
+            jobs = client.get("/api/crawler/jobs").json()["data"]["jobs"]
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["depth"], 0)
+
+    def test_source_policy_rejects_out_of_range_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "data" / "test.db"
+            initialize_db(db)
+            cfg = {"paths": {"media_roots": [], "thumbnails": "thumbs"},
+                   "crawler": {"enabled": True, "worker_enabled": False}}
+            client = TestClient(create_app(cfg, root, db))
+            with patch("crawler.validate_public_url", side_effect=lambda value: value):
+                response = client.post("/api/crawler/sources", json={
+                    "url": "https://example.com/", "max_depth": 99,
+                })
+            self.assertEqual(response.status_code, 200)
+            source = client.get("/api/crawler/sources").json()["data"]["sources"][0]
+            self.assertEqual(source["max_depth"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()
