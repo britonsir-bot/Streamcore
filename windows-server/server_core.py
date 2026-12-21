@@ -248,8 +248,8 @@ def create_app(cfg, root: Path, db_path: Path):
             if existing:
                 source_id = int(existing["id"])
                 con.execute(
-                    "UPDATE crawl_sources SET label=?,max_depth=?,max_pages=?,max_links_per_page=?,recrawl_interval_hours=?,enabled=1 WHERE id=?",
-                    (label, max_depth, max_pages, max_links, recrawl_hours, source_id))
+                    "UPDATE crawl_sources SET label=?,max_depth=?,max_pages=?,max_links_per_page=?,recrawl_interval_hours=?,enabled=1,next_crawl_at=COALESCE(next_crawl_at,datetime('now', ?)) WHERE id=?",
+                    (label, max_depth, max_pages, max_links, recrawl_hours, f"+{recrawl_hours} hours", source_id))
             else:
                 cur = con.execute(
                     "INSERT INTO crawl_sources(url,label,max_depth,max_pages,max_links_per_page,recrawl_interval_hours,next_crawl_at) "
