@@ -146,8 +146,13 @@ def create_app(cfg, root: Path, db_path: Path):
                 unit, spec = range_value.split("=", 1)
                 if unit != "bytes": raise ValueError()
                 first, last = spec.split("-", 1)
-                start = int(first) if first else max(0, size - int(last))
-                end = int(last) + start if first and last and int(last) < 0 else (int(last) if last else size - 1)
+                if not first:
+                    suffix = int(last)
+                    if suffix <= 0: raise ValueError()
+                    start, end = max(0, size - suffix), size - 1
+                else:
+                    start = int(first)
+                    end = int(last) if last else size - 1
                 if start < 0 or end < start or start >= size: raise ValueError()
                 end = min(end, size - 1)
             except ValueError:
