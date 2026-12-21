@@ -114,10 +114,13 @@ class CrawlerWorker:
             con.close()
 
         try:
-            with self._connect() as con:
-                source = None
+            source = None
+            source_con = self._connect()
+            try:
                 if job["source_id"] is not None:
-                    source = con.execute("SELECT * FROM crawl_sources WHERE id=?", (job["source_id"],)).fetchone()
+                    source = source_con.execute("SELECT * FROM crawl_sources WHERE id=?", (job["source_id"],)).fetchone()
+            finally:
+                source_con.close()
             link_limit = int(source["max_links_per_page"]) if source else 0
             metadata = inspect_public_page(job["url"], max_links=link_limit)
             canonical = metadata.get("canonical_url") or metadata["url"]
