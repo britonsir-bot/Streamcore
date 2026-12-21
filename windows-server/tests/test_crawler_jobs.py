@@ -22,15 +22,17 @@ class PersistentCrawlerTests(unittest.TestCase):
                 "thumbnail": "https://example.com/poster.jpg",
                 "media_type": "video.other",
                 "provider": "example.com",
+                "site_name": "Example", "author": "Editorial", "published_at": "2026-01-01",
+                "duration_seconds": 91.5, "keywords": "film, science", "language": "en",
             }
             worker = CrawlerWorker(db_path, interval_seconds=2)
             with patch("crawler_jobs.inspect_public_page", return_value=metadata):
                 self.assertTrue(worker.run_once())
             with sqlite3.connect(db_path) as con:
                 job = con.execute("SELECT status,attempts FROM crawl_jobs WHERE id=?", (job_id,)).fetchone()
-                page = con.execute("SELECT title,canonical_url FROM catalogue_pages").fetchone()
+                page = con.execute("SELECT title,canonical_url,site_name,author,duration_seconds,keywords,language FROM catalogue_pages").fetchone()
             self.assertEqual(job, ("completed", 1))
-            self.assertEqual(page, ("Example Documentary", "https://example.com/watch"))
+            self.assertEqual(page, ("Example Documentary", "https://example.com/watch", "Example", "Editorial", 91.5, "film, science", "en"))
 
     def test_worker_records_failed_job(self):
         with tempfile.TemporaryDirectory() as tmp:
