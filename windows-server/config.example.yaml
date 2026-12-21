@@ -18,6 +18,10 @@ search:
   max_results: 24
 crawler:
   enabled: true
+  worker_enabled: true
+  poll_seconds: 5
+  max_attempts: 3
+  max_pending_jobs: 500
 security:
   # LAN mode is intended for a trusted private network only.
   authentication_enabled: false
