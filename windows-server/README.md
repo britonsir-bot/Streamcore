@@ -2,7 +2,7 @@
 
 This repository is being developed as a two-part system:
 
-- **Windows server/desktop:** native PySide6 desktop application, FastAPI LAN API, SQLite media catalogue, local folder scanning, thumbnail-based search UI and VLC discovery.
+- **Windows server/desktop:** native PySide6 streaming-first desktop application, FastAPI API, SQLite catalogue, local folder scanning and VLC integration.
 - **Android client:** existing StreamCore Kotlin/Jetpack Compose app, extended to connect to the Windows API and render thumbnail search results.
 
 ## Windows quick start
@@ -14,6 +14,16 @@ This repository is being developed as a two-part system:
 Add absolute media folders to `windows-server/config.yaml` under `paths.media_roots`, restart and use Scan.
 
 Default API: `http://127.0.0.1:8765`. To allow Android/LAN access set `server.lan_enabled: true`, allow TCP port 8765 on Windows Firewall for Private networks, and connect using the Windows PC's LAN IPv4 address. Do not expose this unauthenticated development API to the public Internet.
+
+## Desktop application experience
+
+The Windows desktop is organised as a streaming application rather than a server-only control panel.
+
+Primary navigation:
+- Home, Discover, Movies, Series, Web, Video, My Library and History.
+- Management: Crawler Manager, Downloads and Tasks, VLC Playback, Server Dashboard and Settings.
+
+The current desktop milestone provides the navigation shell, catalogue-backed content grids, unified search, local library listing and scanning, source registration, and crawler job/source inspection. The crawler remains a metadata discovery service: the catalogue supplies content to the streaming interface. A catalogue record is not assumed to be playable; unsupported sources open externally. Full media detail pages, home recommendation shelves, watch progress/history, and richer VLC transport controls remain follow-up work.
 
 ## Search and discovery
 
