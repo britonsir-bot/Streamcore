@@ -18,8 +18,6 @@ search:
   max_results: 24
 crawler:
   enabled: true
-  max_page_bytes: 3000000
-  follow_redirects: false
 security:
   # LAN mode is intended for a trusted private network only.
   authentication_enabled: false
