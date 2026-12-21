@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from search_engine import deduplicate, search_web, search_youtube
+from crawler import inspect_public_page
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS media(
@@ -60,7 +62,8 @@ def create_app(cfg, root: Path, db_path: Path):
 
     @api.get("/api/config")
     def public_config():
-        return {"ok": True, "data": {"online_search": bool(cfg.get("search", {}).get("online_youtube_enabled", True)),
+        return {"ok": True, "data": {"online_search": True, "search_engine": "DDGS native Python metasearch",
+                                     "youtube_enabled": bool(cfg.get("search", {}).get("online_youtube_enabled", True)),
                                      "media_roots_count": len(roots)}}
 
     @api.post("/api/library/scan")
@@ -104,39 +107,56 @@ def create_app(cfg, root: Path, db_path: Path):
         if path.parent != thumbs or not path.is_file(): raise HTTPException(404, "Thumbnail not found")
         return FileResponse(path, media_type="image/jpeg")
 
+    @api.get("/api/providers")
+    def providers():
+        return {"ok": True, "data": {"providers": [
+            {"id": "local", "name": "Local library", "enabled": True},
+            {"id": "ddgs", "name": "Web metasearch", "enabled": True},
+            {"id": "youtube", "name": "YouTube", "enabled": bool(cfg.get("search", {}).get("online_youtube_enabled", True))},
+            {"id": "crawler", "name": "Public-page metadata crawler", "enabled": True},
+        ]}}
+
     @api.get("/api/search")
-    def search(request: Request, q: str = Query(min_length=1), source: str = "all", limit: int = 24):
+    def search(request: Request, q: str = Query(min_length=1), source: str = "all", type: str = "all", limit: int = 24):
         limit = max(1, min(limit, 48))
         results = []
+        warnings = []
         base = str(request.base_url).rstrip("/")
         if source in ("all", "library"):
             with db() as con:
-                rows = con.execute("SELECT id,title,path,size,thumbnail FROM media WHERE title LIKE ? ORDER BY title LIMIT ?",
-                                   (f"%{q}%", limit)).fetchall()
+                rows = con.execute("SELECT id,title,path,size,thumbnail FROM media WHERE title LIKE ? ORDER BY title LIMIT ?", ("%" + q + "%", limit)).fetchall()
                 for row in rows:
                     p = Path(row["path"])
-                    results.append({"id": f"local:{row['id']}", "title": row["title"], "source": "Local library",
-                        "kind": "local", "thumbnail": f"{base}/api/thumbnails/{row['thumbnail']}" if row["thumbnail"] else None,
-                        "duration": None, "size": row["size"], "playable": p.is_file(), "path_id": row["id"]})
-        if source in ("all", "youtube") and cfg.get("search", {}).get("online_youtube_enabled", True):
-            try:
-                command = ["yt-dlp", "--flat-playlist", "--dump-single-json", "--no-warnings",
-                           f"ytsearch{min(limit, 24)}:{q}"]
-                proc = subprocess.run(command, capture_output=True, text=True, timeout=35, check=False)
-                if proc.returncode == 0 and proc.stdout.strip():
-                    data = json.loads(proc.stdout)
-                    for item in data.get("entries", []):
-                        if not item: continue
-                        vid = item.get("id")
-                        results.append({"id": f"youtube:{vid}", "title": item.get("title") or "Untitled",
-                            "source": item.get("channel") or item.get("uploader") or "YouTube",
-                            "kind": "youtube", "thumbnail": item.get("thumbnail") or
-                            (f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg" if vid else None),
-                            "duration": item.get("duration"), "playable": bool(vid),
-                            "web_url": item.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else None)})
-            except (FileNotFoundError, subprocess.TimeoutExpired, json.JSONDecodeError):
-                pass
-        return {"ok": True, "data": {"query": q, "results": results, "count": len(results)}}
+                    results.append({"id": "local:" + str(row["id"]), "title": row["title"], "source": "Local library",
+                        "kind": "local", "provider": "local",
+                        "thumbnail": base + "/api/thumbnails/" + row["thumbnail"] if row["thumbnail"] else None,
+                        "duration": None, "size": row["size"], "playable": p.is_file(),
+                        "playback_method": "local_stream", "path_id": row["id"], "web_url": None, "description": ""})
+        if source in ("all", "web", "video", "image", "news"):
+            category = type if type in {"text", "video", "image", "news"} else (source if source in {"video", "image", "news"} else "text")
+            web_results, web_warnings = search_web(q, category, limit)
+            results.extend(web_results)
+            warnings.extend(web_warnings)
+        if source in ("all", "youtube") and type in ("all", "video") and cfg.get("search", {}).get("online_youtube_enabled", True):
+            yt_results, yt_warnings = search_youtube(q, limit)
+            results.extend(yt_results)
+            warnings.extend(yt_warnings)
+        results = deduplicate(results)[:limit * 3]
+        return {"ok": True, "data": {"query": q, "type": type, "results": results, "count": len(results), "warnings": warnings}}
+
+    @api.post("/api/crawler/inspect")
+    def crawler_inspect(payload: dict):
+        url = str(payload.get("url", "")).strip()
+        if not url:
+            raise HTTPException(400, "A URL is required.")
+        try:
+            return {"ok": True, "data": inspect_public_page(url)}
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception as exc:
+            raise HTTPException(502, "Metadata extraction failed: " + type(exc).__name__ + ": " + str(exc))
 
     @api.get("/api/resolve/youtube/{video_id}")
     def resolve_youtube(video_id: str):
