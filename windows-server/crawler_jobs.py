@@ -3,12 +3,13 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from crawler import inspect_public_page
+from crawler import inspect_public_page, normalize_crawl_url, url_origin, validate_public_url
 
 
 class CrawlerWorker:
-    """Single-worker persistent SQLite queue for metadata-only crawl jobs."""
+    """Single-worker durable crawler with bounded same-origin discovery and recrawl scheduling."""
 
     def __init__(self, db_path: Path, interval_seconds: int = 5, max_attempts: int = 3):
         self.db_path = Path(db_path)
@@ -21,6 +22,7 @@ class CrawlerWorker:
         con = sqlite3.connect(self.db_path, timeout=15)
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA busy_timeout=15000")
+        con.execute("PRAGMA foreign_keys=ON")
         return con
 
     def start(self):
@@ -40,23 +42,59 @@ class CrawlerWorker:
             try:
                 worked = self.run_once()
             except Exception:
-                # Keep the service alive if SQLite is temporarily unavailable.
                 self._stop.wait(self.interval_seconds)
                 continue
             self._stop.wait(1 if worked else self.interval_seconds)
 
+    def _schedule_due_sources(self):
+        """Queue one root refresh per due source and advance its next due time atomically."""
+        con = self._connect()
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            due = con.execute(
+                "SELECT id,url,recrawl_interval_hours FROM crawl_sources "
+                "WHERE enabled=1 AND next_crawl_at IS NOT NULL AND next_crawl_at<=CURRENT_TIMESTAMP"
+            ).fetchall()
+            for source in due:
+                active = con.execute(
+                    "SELECT 1 FROM crawl_jobs WHERE source_id=? AND url=? AND status IN ('pending','running') LIMIT 1",
+                    (source["id"], source["url"]),
+                ).fetchone()
+                if not active:
+                    con.execute(
+                        "INSERT INTO crawl_jobs(source_id,url,depth,status,attempts,max_attempts) "
+                        "VALUES(?,?,0,'pending',0,?)",
+                        (source["id"], source["url"], self.max_attempts),
+                    )
+                    con.execute(
+                        "INSERT INTO crawl_seen_urls(source_id,url,depth) VALUES(?,?,0) "
+                        "ON CONFLICT(source_id,url) DO UPDATE SET last_queued_at=CURRENT_TIMESTAMP",
+                        (source["id"], source["url"]),
+                    )
+                hours = max(1, min(24 * 365, int(source["recrawl_interval_hours"] or 24)))
+                con.execute(
+                    "UPDATE crawl_sources SET next_crawl_at=datetime('now', ?) WHERE id=?",
+                    (f"+{hours} hours", source["id"]),
+                )
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
     def run_once(self) -> bool:
+        self._schedule_due_sources()
         con = self._connect()
         job = None
         try:
             con.execute("BEGIN IMMEDIATE")
-            # Recover jobs left running by a previous process crash.
             con.execute(
                 "UPDATE crawl_jobs SET status='pending', started_at=NULL "
                 "WHERE status='running' AND started_at < datetime('now','-15 minutes')"
             )
             job = con.execute(
-                "SELECT id,url,source_id,attempts FROM crawl_jobs "
+                "SELECT id,url,source_id,depth,attempts,max_attempts FROM crawl_jobs "
                 "WHERE status='pending' OR (status='failed' AND attempts < max_attempts) "
                 "ORDER BY id LIMIT 1"
             ).fetchone()
@@ -76,8 +114,14 @@ class CrawlerWorker:
             con.close()
 
         try:
-            metadata = inspect_public_page(job["url"])
+            with self._connect() as con:
+                source = None
+                if job["source_id"] is not None:
+                    source = con.execute("SELECT * FROM crawl_sources WHERE id=?", (job["source_id"],)).fetchone()
+            link_limit = int(source["max_links_per_page"]) if source else 0
+            metadata = inspect_public_page(job["url"], max_links=link_limit)
             canonical = metadata.get("canonical_url") or metadata["url"]
+
             con = self._connect()
             try:
                 con.execute(
@@ -104,11 +148,37 @@ class CrawlerWorker:
                     "UPDATE crawl_jobs SET status='completed',finished_at=CURRENT_TIMESTAMP,error=NULL WHERE id=?",
                     (job["id"],),
                 )
-                if job["source_id"]:
+                if source:
                     con.execute(
                         "UPDATE crawl_sources SET last_crawled_at=CURRENT_TIMESTAMP WHERE id=?",
-                        (job["source_id"],),
+                        (source["id"],),
                     )
+                    next_depth = int(job["depth"] or 0) + 1
+                    max_depth = max(0, int(source["max_depth"]))
+                    max_pages = max(1, int(source["max_pages"]))
+                    if next_depth <= max_depth:
+                        seen_count = con.execute(
+                            "SELECT COUNT(*) FROM crawl_seen_urls WHERE source_id=?", (source["id"],)
+                        ).fetchone()[0]
+                        remaining = max(0, max_pages - int(seen_count))
+                        root_origin = url_origin(source["url"])
+                        for discovered in metadata.get("discovered_links", [])[:remaining]:
+                            try:
+                                candidate = validate_public_url(discovered)
+                                if url_origin(candidate) != root_origin:
+                                    continue
+                            except ValueError:
+                                continue
+                            cur = con.execute(
+                                "INSERT OR IGNORE INTO crawl_seen_urls(source_id,url,depth) VALUES(?,?,?)",
+                                (source["id"], candidate, next_depth),
+                            )
+                            if cur.rowcount:
+                                con.execute(
+                                    "INSERT INTO crawl_jobs(source_id,url,depth,status,attempts,max_attempts) "
+                                    "VALUES(?,?,?,'pending',0,?)",
+                                    (source["id"], candidate, next_depth, self.max_attempts),
+                                )
                 con.commit()
             finally:
                 con.close()
@@ -125,15 +195,25 @@ class CrawlerWorker:
         return True
 
 
-def enqueue_url(db_path: Path, url: str, source_id: int | None = None, max_attempts: int = 3) -> int:
+def enqueue_url(db_path: Path, url: str, source_id: int | None = None,
+                max_attempts: int = 3, depth: int = 0) -> int:
+    normalized = normalize_crawl_url(url)
     con = sqlite3.connect(db_path, timeout=15)
     try:
         con.execute("PRAGMA busy_timeout=15000")
+        con.execute("PRAGMA foreign_keys=ON")
         cur = con.execute(
-            "INSERT INTO crawl_jobs(url,source_id,status,attempts,max_attempts) VALUES(?,?,'pending',0,?)",
-            (url, source_id, max_attempts),
+            "INSERT INTO crawl_jobs(url,source_id,depth,status,attempts,max_attempts) "
+            "VALUES(?,?,?,'pending',0,?)",
+            (normalized, source_id, max(0, int(depth)), max_attempts),
         )
+        job_id = int(cur.lastrowid)
+        if source_id is not None:
+            con.execute(
+                "INSERT OR IGNORE INTO crawl_seen_urls(source_id,url,depth) VALUES(?,?,?)",
+                (source_id, normalized, max(0, int(depth))),
+            )
         con.commit()
-        return int(cur.lastrowid)
+        return job_id
     finally:
         con.close()
