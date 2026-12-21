@@ -163,6 +163,90 @@ def create_app(cfg, root: Path, db_path: Path):
         results = deduplicate(results)[:limit * 3]
         return {"ok": True, "data": {"query": q, "type": type, "results": results, "count": len(results), "warnings": warnings}}
 
+    @api.get("/api/crawler/sources")
+    def crawler_sources():
+        with db() as con:
+            rows = con.execute("SELECT s.*, (SELECT COUNT(*) FROM crawl_jobs j WHERE j.source_id=s.id) AS job_count FROM crawl_sources s ORDER BY s.id DESC").fetchall()
+        return {"ok": True, "data": {"sources": [dict(row) for row in rows]}}
+
+    @api.post("/api/crawler/sources")
+    def add_crawler_source(payload: dict):
+        if not crawl_cfg.get("enabled", True):
+            raise HTTPException(503, "Crawler is disabled in config.yaml.")
+        url = str(payload.get("url", "")).strip()
+        label = str(payload.get("label", "")).strip()[:160]
+        if not url:
+            raise HTTPException(400, "A source URL is required.")
+        try:
+            from crawler import validate_public_url
+            validate_public_url(url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        with db() as con:
+            existing = con.execute("SELECT id FROM crawl_sources WHERE url=?", (url,)).fetchone()
+            if existing:
+                source_id = int(existing["id"])
+            else:
+                cur = con.execute("INSERT INTO crawl_sources(url,label) VALUES(?,?)", (url, label))
+                source_id = int(cur.lastrowid)
+            pending = con.execute("SELECT COUNT(*) AS n FROM crawl_jobs WHERE status IN ('pending','running')").fetchone()["n"]
+            if pending >= int(crawl_cfg.get("max_pending_jobs", 500)):
+                raise HTTPException(429, "Crawler queue is full.")
+        job_id = enqueue_url(db_path, url, source_id, crawler_worker.max_attempts)
+        return {"ok": True, "data": {"source_id": source_id, "job_id": job_id, "status": "pending"}}
+
+    @api.post("/api/crawler/jobs")
+    def enqueue_crawl_job(payload: dict):
+        if not crawl_cfg.get("enabled", True):
+            raise HTTPException(503, "Crawler is disabled in config.yaml.")
+        url = str(payload.get("url", "")).strip()
+        if not url:
+            raise HTTPException(400, "A URL is required.")
+        try:
+            from crawler import validate_public_url
+            validate_public_url(url)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        with db() as con:
+            pending = con.execute("SELECT COUNT(*) AS n FROM crawl_jobs WHERE status IN ('pending','running')").fetchone()["n"]
+            if pending >= int(crawl_cfg.get("max_pending_jobs", 500)):
+                raise HTTPException(429, "Crawler queue is full.")
+        job_id = enqueue_url(db_path, url, max_attempts=crawler_worker.max_attempts)
+        return {"ok": True, "data": {"job_id": job_id, "status": "pending"}}
+
+    @api.get("/api/crawler/jobs")
+    def crawler_jobs(status: str = "all", limit: int = 50, offset: int = 0):
+        if status not in {"all", "pending", "running", "completed", "failed"}:
+            raise HTTPException(400, "Invalid crawler job status.")
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        with db() as con:
+            if status == "all":
+                rows = con.execute("SELECT * FROM crawl_jobs ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+            else:
+                rows = con.execute("SELECT * FROM crawl_jobs WHERE status=? ORDER BY id DESC LIMIT ? OFFSET ?", (status, limit, offset)).fetchall()
+        return {"ok": True, "data": {"jobs": [dict(row) for row in rows]}}
+
+    @api.get("/api/catalogue")
+    def catalogue(q: str = "", media_type: str = "", limit: int = 50, offset: int = 0):
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        with db() as con:
+            rows = con.execute(
+                "SELECT * FROM catalogue_pages WHERE (?='' OR title LIKE '%'||?||'%' OR description LIKE '%'||?||'%') "
+                "AND (?='' OR media_type LIKE '%'||?||'%') ORDER BY last_crawled DESC LIMIT ? OFFSET ?",
+                (q, q, q, media_type, media_type, limit, offset),
+            ).fetchall()
+        return {"ok": True, "data": {"items": [dict(row) for row in rows]}}
+
+    @api.get("/api/catalogue/{page_id}")
+    def catalogue_detail(page_id: int):
+        with db() as con:
+            row = con.execute("SELECT * FROM catalogue_pages WHERE id=?", (page_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Catalogue item not found.")
+        return {"ok": True, "data": dict(row)}
+
     @api.post("/api/crawler/inspect")
     def crawler_inspect(payload: dict):
         if not cfg.get("crawler", {}).get("enabled", True):
