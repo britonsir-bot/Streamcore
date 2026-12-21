@@ -66,6 +66,9 @@ class MainWindow(QMainWindow):
         self.base = f"http://127.0.0.1:{port}"
         self.net = QNetworkAccessManager(self)
         self.workers = []
+        self.vlc_timer = QTimer(self)
+        self.vlc_timer.setInterval(10000)
+        self.vlc_timer.timeout.connect(self._poll_vlc)
         self.setWindowTitle("StreamCore")
         self.resize(1480, 920)
         self.setMinimumSize(1080, 700)
@@ -189,9 +192,6 @@ class MainWindow(QMainWindow):
             controls.addWidget(button)
         controls.addStretch()
         layout.addLayout(controls)
-        self.vlc_timer = QTimer(self)
-        self.vlc_timer.setInterval(5000)
-        self.vlc_timer.timeout.connect(self._poll_vlc)
         layout.addStretch()
         return page
 
@@ -275,6 +275,8 @@ class MainWindow(QMainWindow):
             row.addStretch()
             layout.addLayout(row)
 
+        if name == "Home":
+            return page
         self.page_status = QLabel("Loading catalogue…")
         self.page_status.setObjectName("catalogueStatus")
         layout.addWidget(self.page_status)
@@ -431,9 +433,9 @@ class MainWindow(QMainWindow):
                 self.active_title = item.get("title") or "Media"
                 self.vlc_process = subprocess.Popen(
                     [self.vlc, "--extraintf", "rc", "--rc-host", "127.0.0.1:4212",
+                     "--start-time=" + str(int(float(item.get("position_seconds") or 0))),
                      self.base + f"/api/media/{item['path_id']}/file"], close_fds=True)
-                if hasattr(self, "vlc_timer"):
-                    self.vlc_timer.start()
+                self.vlc_timer.start()
                 if hasattr(self, "vlc_status"):
                     self.vlc_status.setText("Playing: " + self.active_title)
             except OSError as exc:
@@ -463,9 +465,22 @@ class MainWindow(QMainWindow):
         self.vlc_status.setText("VLC command sent: " + command)
 
     def _poll_vlc(self):
-        if getattr(self, "active_media", None):
-            self._vlc_command("get_time")
-            self._vlc_command("get_length")
+        item = getattr(self, "active_media", None)
+        process = getattr(self, "vlc_process", None)
+        if not item or not process or process.poll() is not None:
+            self.vlc_timer.stop()
+            return
+        import re
+        time_reply = self._vlc_command("get_time")
+        length_reply = self._vlc_command("get_length")
+        def number(reply):
+            values = re.findall(r"(?m)^\\s*(\\d+)\\s*$", reply or "")
+            return float(values[-1]) if values else 0.0
+        position, duration = number(time_reply), number(length_reply)
+        if duration > 0:
+            self._request("/api/history/progress", method="POST",
+                          payload={"media_id": item["path_id"], "position_seconds": position,
+                                   "duration_seconds": duration}, callback=lambda data, error: None)
 
     def open_url(self, url):
         if url:
