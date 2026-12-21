@@ -47,7 +47,7 @@ class CrawlerWorker:
             self._stop.wait(1 if worked else self.interval_seconds)
 
     def _schedule_due_sources(self):
-        """Queue one root refresh per due source and advance its next due time atomically."""
+        """Queue every stale known URL for due sources and advance each schedule atomically."""
         con = self._connect()
         try:
             con.execute("BEGIN IMMEDIATE")
