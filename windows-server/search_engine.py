@@ -13,7 +13,7 @@ def _first(item: dict[str, Any], *keys: str) -> Any:
 
 
 def normalize_result(item: dict[str, Any], provider: str, kind: str = "web") -> dict[str, Any] | None:
-    url = _first(item, "href", "url", "content_url", "web_url")
+    url = _first(item, "href", "url", "content_url", "web_url", "content")
     title = _first(item, "title", "name")
     if not url or not title:
         return None
@@ -110,6 +110,8 @@ def deduplicate(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for item in results:
         url = str(item.get("web_url") or "").split("#", 1)[0].rstrip("/")
         key = url.casefold()
+        if not key:
+            key = str(item.get("id") or "")
         if not key or key in seen:
             continue
         seen.add(key)
