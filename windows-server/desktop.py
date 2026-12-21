@@ -144,7 +144,7 @@ class MainWindow(QMainWindow):
         if name == "Downloads and Tasks":
             return self._placeholder(name, "Download and background task management will be connected to the task service.")
         if name == "VLC Playback":
-            return self._placeholder(name, "VLC executable: " + (self.vlc or "Not detected") + "\nPlayback transport controls and active sessions are the next integration.")
+            return self._vlc_page()
         if name == "Server Dashboard":
             return self._placeholder(name, f"Local StreamCore API: {self.base}\nUse this area for server health, catalogue counts and service status.")
         return self._placeholder(name, "Application configuration is stored in windows-server/config.yaml.")
@@ -224,6 +224,8 @@ class MainWindow(QMainWindow):
                 self.load_history()
             elif name in ("Discover", "Movies", "Series", "Web", "Video", "My Library"):
                 self.load_catalogue(name)
+            elif name == "VLC Playback":
+                self.refresh_vlc_page()
             elif name == "Crawler Manager":
                 self.refresh_crawler()
 
