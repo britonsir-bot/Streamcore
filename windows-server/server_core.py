@@ -18,7 +18,7 @@ CREATE INDEX IF NOT EXISTS media_title_idx ON media(title COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS crawl_sources(id INTEGER PRIMARY KEY,url TEXT NOT NULL UNIQUE,label TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,max_depth INTEGER NOT NULL DEFAULT 2,max_pages INTEGER NOT NULL DEFAULT 200,max_links_per_page INTEGER NOT NULL DEFAULT 40,recrawl_interval_hours INTEGER NOT NULL DEFAULT 24,next_crawl_at TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT);
 CREATE TABLE IF NOT EXISTS crawl_jobs(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,depth INTEGER NOT NULL DEFAULT 0,parent_url TEXT,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','completed','failed')),attempts INTEGER NOT NULL DEFAULT 0,max_attempts INTEGER NOT NULL DEFAULT 3,error TEXT,created_at TEXT DEFAULT CURRENT_TIMESTAMP,started_at TEXT,finished_at TEXT);
 CREATE INDEX IF NOT EXISTS crawl_jobs_status_idx ON crawl_jobs(status,id);
-CREATE TABLE IF NOT EXISTS crawl_seen_urls(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL REFERENCES crawl_sources(id) ON DELETE CASCADE,url TEXT NOT NULL,depth INTEGER NOT NULL DEFAULT 0,discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,last_queued_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(source_id,url));
+CREATE TABLE IF NOT EXISTS crawl_seen_urls(id INTEGER PRIMARY KEY,source_id INTEGER NOT NULL REFERENCES crawl_sources(id) ON DELETE CASCADE,url TEXT NOT NULL,depth INTEGER NOT NULL DEFAULT 0,discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,last_queued_at TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled_at TEXT,UNIQUE(source_id,url));
 CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',site_name TEXT NOT NULL DEFAULT '',author TEXT NOT NULL DEFAULT '',published_at TEXT,duration_seconds REAL,keywords TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
@@ -62,6 +62,9 @@ def initialize_db(path: Path):
             id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL REFERENCES crawl_sources(id) ON DELETE CASCADE,
             url TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 0, discovered_at TEXT DEFAULT CURRENT_TIMESTAMP,
             last_queued_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(source_id,url))""")
+        seen_columns = {row[1] for row in con.execute("PRAGMA table_info(crawl_seen_urls)")}
+        if "last_crawled_at" not in seen_columns:
+            con.execute("ALTER TABLE crawl_seen_urls ADD COLUMN last_crawled_at TEXT")
         con.execute("CREATE INDEX IF NOT EXISTS crawl_seen_source_idx ON crawl_seen_urls(source_id,depth)")
 
 def find_vlc(configured="auto"):
