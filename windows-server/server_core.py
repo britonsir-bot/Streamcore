@@ -22,6 +22,12 @@ CREATE TABLE IF NOT EXISTS crawl_seen_urls(id INTEGER PRIMARY KEY,source_id INTE
 CREATE TABLE IF NOT EXISTS catalogue_pages(id INTEGER PRIMARY KEY,source_id INTEGER REFERENCES crawl_sources(id) ON DELETE SET NULL,url TEXT NOT NULL,canonical_url TEXT NOT NULL UNIQUE,title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',thumbnail TEXT,media_type TEXT NOT NULL DEFAULT 'website',provider TEXT NOT NULL DEFAULT '',site_name TEXT NOT NULL DEFAULT '',author TEXT NOT NULL DEFAULT '',published_at TEXT,duration_seconds REAL,keywords TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT '',first_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_seen TEXT DEFAULT CURRENT_TIMESTAMP,last_crawled TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS catalogue_title_idx ON catalogue_pages(title COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS catalogue_type_idx ON catalogue_pages(media_type);
+CREATE TABLE IF NOT EXISTS playback_history(
+ id INTEGER PRIMARY KEY, media_id INTEGER NOT NULL UNIQUE REFERENCES media(id) ON DELETE CASCADE,
+ position_seconds REAL NOT NULL DEFAULT 0, duration_seconds REAL NOT NULL DEFAULT 0,
+ completed INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS playback_history_updated_idx ON playback_history(updated_at DESC);
 """
 
 @contextmanager
@@ -192,6 +198,75 @@ def create_app(cfg, root: Path, db_path: Path):
         path = (thumbs / name).resolve()
         if path.parent != thumbs or not path.is_file(): raise HTTPException(404, "Thumbnail not found")
         return FileResponse(path, media_type="image/jpeg")
+
+    @api.get("/api/home")
+    def home_feed():
+        with db() as con:
+            recent = con.execute(
+                "SELECT id,title,size,mtime,thumbnail,indexed_at FROM media ORDER BY indexed_at DESC,id DESC LIMIT 12"
+            ).fetchall()
+            resume = con.execute(
+                "SELECT m.id,m.title,m.size,m.mtime,m.thumbnail,m.indexed_at,h.position_seconds,h.duration_seconds,h.updated_at "
+                "FROM playback_history h JOIN media m ON m.id=h.media_id "
+                "WHERE h.completed=0 AND h.position_seconds>0 ORDER BY h.updated_at DESC LIMIT 12"
+            ).fetchall()
+            discovered = con.execute(
+                "SELECT id,url,title,description,thumbnail,media_type,provider,site_name,last_crawled "
+                "FROM catalogue_pages ORDER BY last_crawled DESC LIMIT 12"
+            ).fetchall()
+        def local_item(row):
+            item = dict(row)
+            item["kind"] = "local"
+            item["path_id"] = item["id"]
+            item["thumbnail"] = ("/api/thumbnails/" + item["thumbnail"]) if item.get("thumbnail") else None
+            return item
+        return {"ok": True, "data": {
+            "continue_watching": [local_item(row) for row in resume],
+            "recently_added": [local_item(row) for row in recent],
+            "recently_discovered": [dict(row) for row in discovered],
+        }}
+
+    @api.get("/api/history")
+    def playback_history(limit: int = 100, offset: int = 0):
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        with db() as con:
+            rows = con.execute(
+                "SELECT m.id,m.title,m.size,m.thumbnail,h.position_seconds,h.duration_seconds,h.completed,h.updated_at "
+                "FROM playback_history h JOIN media m ON m.id=h.media_id ORDER BY h.updated_at DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["thumbnail"] = ("/api/thumbnails/" + item["thumbnail"]) if item.get("thumbnail") else None
+            item["kind"] = "local"
+            item["path_id"] = item["id"]
+            items.append(item)
+        return {"ok": True, "data": {"items": items}}
+
+    @api.post("/api/history/progress")
+    def save_playback_progress(payload: dict):
+        try:
+            media_id = int(payload.get("media_id"))
+            position = max(0.0, float(payload.get("position_seconds", 0)))
+            duration = max(0.0, float(payload.get("duration_seconds", 0)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "media_id, position_seconds and duration_seconds must be numeric.")
+        with db() as con:
+            exists = con.execute("SELECT id FROM media WHERE id=?", (media_id,)).fetchone()
+            if not exists:
+                raise HTTPException(404, "Media not found.")
+            completed = int(duration > 0 and position >= duration * 0.95)
+            con.execute(
+                "INSERT INTO playback_history(media_id,position_seconds,duration_seconds,completed,updated_at) "
+                "VALUES(?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(media_id) DO UPDATE SET "
+                "position_seconds=excluded.position_seconds,duration_seconds=excluded.duration_seconds,"
+                "completed=excluded.completed,updated_at=CURRENT_TIMESTAMP",
+                (media_id, position, duration, completed),
+            )
+        return {"ok": True, "data": {"media_id": media_id, "position_seconds": position,
+                                      "duration_seconds": duration, "completed": bool(completed)}}
 
     @api.get("/api/providers")
     def providers():
@@ -434,9 +509,19 @@ def create_app(cfg, root: Path, db_path: Path):
     @api.get("/api/media/{media_id}")
     def media_detail(media_id: int):
         with db() as con:
-            row = con.execute("SELECT id,title,size,path FROM media WHERE id=?", (media_id,)).fetchone()
+            row = con.execute(
+                "SELECT m.id,m.title,m.size,m.mtime,m.thumbnail,m.indexed_at,h.position_seconds,h.duration_seconds,h.completed,h.updated_at "
+                "FROM media m LEFT JOIN playback_history h ON h.media_id=m.id WHERE m.id=?", (media_id,)
+            ).fetchone()
         if not row: raise HTTPException(404, "Media not found")
-        safe_media_path(row["path"])
-        return {"ok": True, "data": {"id": row["id"], "title": row["title"], "size": row["size"]}}
+        item = dict(row)
+        with db() as con:
+            path_row = con.execute("SELECT path FROM media WHERE id=?", (media_id,)).fetchone()
+        safe_media_path(path_row["path"])
+        item["thumbnail"] = ("/api/thumbnails/" + item["thumbnail"]) if item.get("thumbnail") else None
+        item["kind"] = "local"
+        item["path_id"] = item["id"]
+        item["playable"] = True
+        return {"ok": True, "data": item}
 
     return api
