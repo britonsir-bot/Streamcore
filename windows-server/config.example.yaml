@@ -1,0 +1,19 @@
+product:
+  name: StreamCore / VLC Media Server
+  version: 6.0.0
+server:
+  host: 127.0.0.1
+  port: 8765
+  lan_enabled: false
+paths:
+  database: data/streamcore.db
+  media_roots: []
+  thumbnails: data/thumbnails
+vlc:
+  executable: auto
+search:
+  online_youtube_enabled: true
+  max_results: 24
+security:
+  # LAN mode is intended for a trusted private network only.
+  authentication_enabled: false
