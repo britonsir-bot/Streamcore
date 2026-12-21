@@ -22,6 +22,11 @@ crawler:
   poll_seconds: 5
   max_attempts: 3
   max_pending_jobs: 500
+  # Defaults applied to newly registered sources; each source can override these.
+  max_depth: 2
+  max_pages_per_source: 200
+  max_links_per_page: 40
+  recrawl_interval_hours: 24
 security:
   # LAN mode is intended for a trusted private network only.
   authentication_enabled: false
