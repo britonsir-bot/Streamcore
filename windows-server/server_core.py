@@ -199,7 +199,7 @@ def create_app(cfg, root: Path, db_path: Path):
     def route_role(path):
         if (path.startswith("/api/crawler/") or path == "/api/library/scan"
                 or path.startswith("/api/admin/") or path.startswith("/api/auth/pairings")
-                or path.startswith("/api/auth/devices")):
+                or path.startswith("/api/auth/devices") or path.startswith("/api/auth/audit")):
             return "admin"
         return "player"
 
