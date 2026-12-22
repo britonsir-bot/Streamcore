@@ -2,10 +2,10 @@ product:
   name: StreamCore / VLC Media Server
   version: 6.0.0
 server:
-  host: 127.0.0.1
+  # Optional explicit bind address. For remote-only access, use the Windows NetBird IP.
+  # If omitted, the server binds to 127.0.0.1 unless lan_enabled is true.
+  # host: 100.x.y.z
   port: 8765
-  # Set to a dedicated NetBird interface address for remote-only binding.
-  # Keep 127.0.0.1 for local-only operation.
   lan_enabled: false
 paths:
   database: data/streamcore.db
