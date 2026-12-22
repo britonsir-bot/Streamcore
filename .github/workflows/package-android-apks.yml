@@ -1,0 +1,55 @@
+name: StreamCore Android APK Packages
+
+on:
+  push:
+    branches: [feature/windows-vlc-server-v6]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build original, Player and Admin debug APKs
+        run: gradle --no-daemon :app:assembleDebug :player:assembleDebug :admin:assembleDebug
+      - name: Verify APK outputs
+        shell: bash
+        run: |
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          test -f player/build/outputs/apk/debug/player-debug.apk
+          test -f admin/build/outputs/apk/debug/admin-debug.apk
+          file app/build/outputs/apk/debug/*.apk player/build/outputs/apk/debug/*.apk admin/build/outputs/apk/debug/*.apk
+      - name: Upload original Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamCore-Legacy-Android-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Player APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamCore-Player-APK
+          path: player/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload Admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamCore-Admin-APK
+          path: admin/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

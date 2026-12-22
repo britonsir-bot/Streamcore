@@ -1,175 +1,181 @@
 package com.streamcore.app
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Color
+import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONArray
+import java.net.HttpURLConnection
+import java.net.URL
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.ui.PlayerView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
 
-enum class Platform(val label: String, val subtitle: String) {
-    YOUTUBE("YouTube", "Video discovery and subscriptions"),
-    TIKTOK("TikTok", "Vertical short-video feed"),
-    TWITCH("Twitch", "Live streams and categories")
-}
-
-data class VideoItem(val title: String, val channel: String, val description: String, val tag: String)
-
-val demoVideos = listOf(
-    VideoItem("Building a tiny embedded computer", "Lab Notes", "A project-focused video sample", "Engineering"),
-    VideoItem("Why power supplies fail", "Circuit Studio", "Practical electronics troubleshooting", "Education"),
-    VideoItem("Linux tools worth learning", "Open Systems", "Software and systems exploration", "Technology"),
-    VideoItem("A 90-second science experiment", "Curious Lab", "Short format demo content", "Short")
+data class SearchVideo(
+    val id: String, val title: String, val source: String,
+    val thumbnail: String?, val kind: String, val webUrl: String?, val pathId: Int?
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { StreamCoreApp() }
+        setContent { StreamCoreClient() }
     }
+}
+
+private suspend fun searchServer(base: String, query: String, source: String): List<SearchVideo> = withContext(Dispatchers.IO) {
+    val endpoint = base.trimEnd('/') + "/api/search?q=" +
+        java.net.URLEncoder.encode(query, "UTF-8") + "&source=" + source
+    val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 10000
+        readTimeout = 45000
+        requestMethod = "GET"
+    }
+    try {
+        val body = connection.inputStream.bufferedReader().use { it.readText() }
+        val results = JSONObject(body).optJSONObject("data")?.optJSONArray("results") ?: JSONArray()
+        buildList {
+            for (i in 0 until results.length()) {
+                val item = results.getJSONObject(i)
+                add(SearchVideo(
+                    id = item.optString("id"),
+                    title = item.optString("title", "Untitled"),
+                    source = item.optString("source"),
+                    thumbnail = item.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" },
+                    kind = item.optString("kind"),
+                    webUrl = item.optString("web_url").takeIf { it.startsWith("http") },
+                    pathId = if (item.has("path_id")) item.optInt("path_id") else null
+                ))
+            }
+        }
+    } finally { connection.disconnect() }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StreamCoreApp() {
-    var platform by remember { mutableStateOf(Platform.YOUTUBE) }
-    var page by remember { mutableStateOf("Feed") }
-    var aiFilter by remember { mutableStateOf(true) }
-    var shorts by remember { mutableStateOf(false) }
-    var keyword by remember { mutableStateOf("") }
-    var connected by remember { mutableStateOf(false) }
-    val filtered = demoVideos.filter { (shorts || it.tag != "Short") && (keyword.isBlank() || !it.title.contains(keyword, true)) }
+fun StreamCoreClient() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var server by remember { mutableStateOf("http://192.168.1.10:8765") }
+    var query by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf("all") }
+    var results by remember { mutableStateOf<List<SearchVideo>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var playing by remember { mutableStateOf<SearchVideo?>(null) }
 
     MaterialTheme(colorScheme = darkColorScheme(
-        primary = Color(0xFFB6C7FF), secondary = Color(0xFFBBC7D8),
-        background = Color(0xFF101318), surface = Color(0xFF191D24)
+        primary = Color(0xFFE5B95C), background = Color(0xFF101318),
+        surface = Color(0xFF191D24), onSurface = Color(0xFFF1F3F5)
     )) {
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = { Column { Text("STREAMCORE", fontWeight = FontWeight.Bold, letterSpacing = 2.sp); Text(platform.label, fontSize = 12.sp) } },
-                    actions = { IconButton(onClick = { page = "Settings" }) { Icon(Icons.Default.Settings, "Settings") } },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF191D24))
-                )
-            },
-            bottomBar = {
-                NavigationBar {
-                    listOf("Feed", "Platforms", "Filters", "Settings").forEach { item ->
-                        NavigationBarItem(selected = page == item, onClick = { page = item },
-                            icon = { Icon(when(item) { "Feed" -> Icons.Default.PlayArrow; "Platforms" -> Icons.Default.Tv; "Filters" -> Icons.Default.FilterAlt; else -> Icons.Default.Settings }, item) },
-                            label = { Text(item) })
+        if (playing != null) {
+            val item = playing!!
+            Column(Modifier.fillMaxSize()) {
+                TopAppBar(title = { Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { IconButton(onClick = { playing = null }) { Icon(Icons.Default.ArrowBack, "Back") } })
+                if (item.kind == "local" && item.pathId != null) {
+                    LocalStreamPlayer(server.trimEnd('/') + "/api/media/${item.pathId}/file")
+                } else {
+                    Text("This result is available from its source.", Modifier.padding(20.dp))
+                    Button(onClick = { item.webUrl?.let { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } }, Modifier.padding(20.dp)) { Text("Open source") }
+                }
+            }
+        } else {
+            Scaffold(topBar = {
+                TopAppBar(title = { Column {
+                    Text("STREAMCORE", fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
+                    Text("Connected media discovery", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } })
+            }) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp)) {
+                    OutlinedTextField(value = server, onValueChange = { server = it },
+                        label = { Text("Windows server address") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = query, onValueChange = { query = it },
+                        label = { Text("Search web, videos, images, news and media") }, singleLine = true,
+                        trailingIcon = { IconButton(onClick = {
+                            if (query.isNotBlank()) scope.launch {
+                                loading = true; error = null
+                                try { results = searchServer(server, query, source) }
+                                catch (e: Exception) { error = e.message ?: "Unable to contact server" }
+                                finally { loading = false }
+                            }
+                        }) { Icon(Icons.Default.Search, "Search") } }, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+                        listOf("all" to "All", "library" to "Library", "web" to "Web",
+                            "youtube" to "YouTube", "video" to "Videos", "image" to "Images", "news" to "News").forEach { option ->
+                            FilterChip(selected = source == option.first, onClick = { source = option.first },
+                                label = { Text(option.second) })
+                        }
+                    }
+                    Button(enabled = !loading && query.isNotBlank(), onClick = {
+                        scope.launch {
+                            loading = true; error = null
+                            try { results = searchServer(server, query, source) }
+                            catch (e: Exception) { error = e.message ?: "Unable to contact server" }
+                            finally { loading = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) { Text(if (loading) "Searching" else "Search") }
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp)) }
+                    if (results.isEmpty() && !loading) {
+                        Text("Connect to your Windows StreamCore server, then search. Enter the PC's LAN IP address above.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(12.dp))
+                    }
+                    LazyVerticalGrid(columns = GridCells.Adaptive(minSize = 150.dp),
+                        contentPadding = PaddingValues(bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(results) { video ->
+                            Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().clickable { playing = video }) {
+                                Column {
+                                    AsyncImage(model = video.thumbnail, contentDescription = video.title,
+                                        contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(108.dp))
+                                    Column(Modifier.padding(10.dp)) {
+                                        Text(video.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(video.source, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        ) { padding ->
-            when(page) {
-                "Platforms" -> PlatformPage(platform, { platform = it }, connected, { connected = it }, Modifier.padding(padding))
-                "Filters" -> FilterPage(aiFilter, { aiFilter = it }, shorts, { shorts = it }, keyword, { keyword = it }, Modifier.padding(padding))
-                "Settings" -> SettingsPage(connected, Modifier.padding(padding))
-                else -> FeedPage(platform, filtered, aiFilter, Modifier.padding(padding))
-            }
         }
     }
 }
 
 @Composable
-fun FeedPage(platform: Platform, videos: List<VideoItem>, filterOn: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Text(if(platform == Platform.TIKTOK) "Vertical feed preview" else "Your feed", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(vertical = 12.dp))
-        if(filterOn) Text("AI content filter enabled · Demo mode", color = Color(0xFF9CC8A8), fontSize = 12.sp)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
-            items(videos) { video ->
-                if(platform == Platform.TIKTOK) VerticalVideoCard(video)
-                else StandardVideoCard(video)
-            }
-            item { Text("Platform feeds are demo content until an adapter is connected.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(8.dp)) }
-        }
-    }
-}
-
-@Composable
-fun StandardVideoCard(video: VideoItem) {
-    Card(shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF202630))) {
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(116.dp).height(80.dp).background(Color(0xFF3C4656), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.PlayCircle, null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-            Column(Modifier.padding(start = 12.dp)) {
-                Text(video.title, fontWeight = FontWeight.SemiBold)
-                Text(video.channel, color = Color.Gray, fontSize = 12.sp)
-                Text(video.description, color = Color.LightGray, fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-@Composable
-fun VerticalVideoCard(video: VideoItem) {
-    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF202630)), modifier = Modifier.fillMaxWidth().height(360.dp)) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF273140)), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.PlayCircle, null, modifier = Modifier.size(60.dp), tint = Color.White)
-                Text(video.title, fontWeight = FontWeight.Bold, modifier = Modifier.padding(12.dp))
-                Text(video.channel, color = Color.LightGray)
-            }
-        }
-    }
-}
-
-@Composable
-fun PlatformPage(selected: Platform, onSelect: (Platform)->Unit, connected: Boolean, setConnected: (Boolean)->Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Platform profiles", style = MaterialTheme.typography.headlineSmall)
-        Text("Select an adapter profile. Integrations are currently demonstrators.", color = Color.Gray)
-        Platform.entries.forEach { p ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF202630))) {
-                Row(Modifier.fillMaxWidth().clickable { onSelect(p) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(p.label, fontWeight = FontWeight.Bold); Text(p.subtitle, color = Color.Gray, fontSize = 12.sp) }
-                    if(selected == p) Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF9CC8A8))
-                }
-            }
-        }
-        Divider()
-        Text("Session Vault", style = MaterialTheme.typography.titleMedium)
-        Text("Secure session management scaffold. No cookies or credentials are imported in this build.", color = Color.Gray)
-        Button(onClick = { setConnected(!connected) }) { Text(if(connected) "Remove demo profile" else "Add demo profile") }
-        if(connected) Text("Demo profile active (not authenticated)", color = Color(0xFF9CC8A8))
-    }
-}
-
-@Composable
-fun FilterPage(ai: Boolean, setAi: (Boolean)->Unit, shorts: Boolean, setShorts: (Boolean)->Unit, keyword: String, setKeyword: (String)->Unit, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Content filters", style = MaterialTheme.typography.headlineSmall)
-        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Suspected AI content"); Text("Filter low-effort synthetic content (placeholder)", color = Color.Gray, fontSize = 12.sp) }; Switch(ai, setAi) }
-        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Show Shorts / short videos"); Text("Hide short-format sample content", color = Color.Gray, fontSize = 12.sp) }; Switch(shorts, setShorts) }
-        OutlinedTextField(keyword, setKeyword, label = { Text("Exclude title keyword") }, modifier = Modifier.fillMaxWidth())
-        Text("Rules are applied to demo feed items. AI detection is not yet implemented.", color = Color.Gray, fontSize = 12.sp)
-    }
-}
-
-@Composable
-fun SettingsPage(profile: Boolean, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Settings", style = MaterialTheme.typography.headlineSmall)
-        Text("StreamCore 0.1 · Android native")
-        Text("Adapter architecture: modular")
-        Text("Session storage: scaffold only")
-        Text("Playback engine dependency: Media3 included")
-        Text("No external analytics in this starter")
-        Text("Platform connectivity and authenticated playback are not enabled.")
-    }
+private fun LocalStreamPlayer(url: String) {
+    val context = LocalContext.current
+    val player = remember(url) { ExoPlayer.Builder(context).build().apply { setMediaItem(MediaItem.fromUri(url)); prepare(); playWhenReady = true } }
+    DisposableEffect(player) { onDispose { player.release() } }
+    AndroidView(factory = { PlayerView(it).apply { this.player = player } }, modifier = Modifier.fillMaxWidth().height(250.dp))
 }

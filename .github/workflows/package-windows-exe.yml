@@ -1,0 +1,63 @@
+name: StreamCore Windows EXE Package
+
+on:
+  push:
+    branches: [feature/windows-vlc-server-v6]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows-server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+          cache: pip
+          cache-dependency-path: windows-server/requirements.txt
+      - name: Install application and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller>=6.11,<7"
+      - name: Compile Python modules
+        run: python -m compileall -q .
+      - name: Run server tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Windows desktop executable
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir --name StreamCore --add-data "config.example.yaml;." --collect-all PySide6 --collect-all yt_dlp --collect-all ddgs --collect-all uvicorn --hidden-import vlc --hidden-import uvicorn.logging --hidden-import uvicorn.loops.auto --hidden-import uvicorn.protocols.http.auto --hidden-import uvicorn.lifespan.on main.py
+      - name: Add runtime instructions
+        shell: pwsh
+        run: |
+          @'
+          StreamCore Windows x64
+          =====================
+
+          1. Install VLC Media Player 64-bit on this PC.
+          2. Extract this package to a writable folder (do not run from inside the ZIP).
+          3. Run StreamCore.exe.
+          4. On first launch, config.yaml is created beside the executable.
+          5. Add your media folders under paths.media_roots in config.yaml.
+          6. For remote access, install Tailscale on this PC and both Android devices,
+             then follow the repository's tailscale/README.md.
+          
+          The server stores its database, logs and thumbnails beside the executable.
+          Keep this folder writable and backed up. Do not expose port 8765 publicly.
+          '@ | Set-Content -Encoding UTF8 dist/StreamCore/README-FIRST-RUN.txt
+      - name: Upload Windows x64 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: StreamCore-Windows-x64
+          path: windows-server/dist/StreamCore/
+          if-no-files-found: error
+          retention-days: 14

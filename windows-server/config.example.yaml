@@ -1,0 +1,40 @@
+product:
+  name: StreamCore / VLC Media Server
+  version: 6.0.0
+server:
+  # Optional explicit bind address. For remote access, use the Windows Tailscale IPv4 address (100.x.y.z).
+  # If omitted, the server binds to 127.0.0.1 unless lan_enabled is true.
+  # host: 100.x.y.z  # Tailscale IPv4 address
+  port: 8765
+  lan_enabled: false
+paths:
+  database: data/streamcore.db
+  media_roots: []
+  thumbnails: data/thumbnails
+vlc:
+  executable: auto
+search:
+  online_youtube_enabled: true
+  web_search_enabled: true
+  default_category: all
+  max_results: 24
+crawler:
+  enabled: true
+  worker_enabled: true
+  poll_seconds: 5
+  max_attempts: 3
+  max_pending_jobs: 500
+  # Defaults applied to newly registered sources; each source can override these.
+  max_depth: 2
+  max_pages_per_source: 200
+  max_links_per_page: 40
+  recrawl_interval_hours: 24
+security:
+  # Remote access requires authentication and strong secrets supplied through environment variables.
+  authentication_enabled: false
+  # Set STREAMCORE_AUTH_SECRET before enabling authentication. Set the bootstrap token only for initial setup.
+  # Never commit real secrets to config.yaml or source control.
+  token_secret: ""
+  bootstrap_token: ""
+  # Permit the local Windows desktop process to use the API without a remote token.
+  allow_loopback_local_access: true
