@@ -25,8 +25,9 @@ For a protected LAN or NetBird deployment:
 4. Restart StreamCore. The API rejects unsafe network binding before initializing its database or workers.
 5. Bootstrap the first administrator exactly once using `POST /api/auth/bootstrap` and the `X-StreamCore-Bootstrap-Token` header. Supply a username, a password of at least 12 characters, and a stable device ID. The response contains the initial session tokens; store them securely.
 6. Use the authenticated administrator session to create one-time invitations with `POST /api/auth/pairings`. Redeem each invitation from its paired device using `POST /api/auth/pair`.
+7. After the first administrator is created, remove `STREAMCORE_BOOTSTRAP_TOKEN` from the process environment. The server only needs `STREAMCORE_AUTH_SECRET` for normal authenticated operation.
 
-Authentication-enabled mode disables the interactive API documentation endpoints. Keep the bootstrap token private and rotate/remove it from the process environment after initial setup. Do not expose the API directly to the public Internet; use the private NetBird network and firewall restrictions.
+Authentication-enabled mode disables the interactive API documentation endpoints. Keep the bootstrap token private and remove it from the process environment after initial setup. Do not expose the API directly to the public Internet; use the private NetBird network and firewall restrictions.
 
 ## Desktop application experience
 
