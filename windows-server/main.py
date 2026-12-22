@@ -4,6 +4,7 @@ from pathlib import Path
 import yaml, uvicorn
 from PySide6.QtWidgets import QApplication, QMessageBox
 from server_core import create_app, initialize_db, find_vlc
+from security import validate_server_binding
 from desktop import MainWindow
 
 ROOT = Path(__file__).resolve().parent
@@ -19,8 +20,12 @@ def main():
             (ROOT / folder).mkdir(parents=True, exist_ok=True)
         db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
         initialize_db(db_path)
-        host = "0.0.0.0" if cfg.get("server", {}).get("lan_enabled", False) else "127.0.0.1"
-        port = int(cfg.get("server", {}).get("port", 8765))
+        server_cfg = cfg.get("server", {})
+        host = str(server_cfg.get("host") or (
+            "0.0.0.0" if server_cfg.get("lan_enabled", False) else "127.0.0.1"
+        ))
+        validate_server_binding(host, cfg)
+        port = int(server_cfg.get("port", 8765))
         api = uvicorn.Server(uvicorn.Config(create_app(cfg, ROOT, db_path), host=host, port=port, log_level="warning"))
         thread = threading.Thread(target=api.run, daemon=True, name="StreamCore-API")
         thread.start()
