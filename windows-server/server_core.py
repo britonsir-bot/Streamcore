@@ -166,6 +166,7 @@ def create_app(cfg, root: Path, db_path: Path):
     def db():
         con = sqlite3.connect(db_path)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys=ON")
         try:
             with con:
                 yield con
@@ -396,6 +397,8 @@ def create_app(cfg, root: Path, db_path: Path):
 
     @api.post("/api/auth/pairings")
     def create_pairing(payload: dict, request: Request):
+        if not auth_enabled:
+            raise HTTPException(503, "Enable authentication before creating remote device pairings.")
         role = str(payload.get("role", "player")).strip().lower()
         if role not in {"player", "admin"}:
             raise HTTPException(400, "role must be player or admin.")
@@ -414,6 +417,19 @@ def create_app(cfg, root: Path, db_path: Path):
             write_audit(con, principal.get("user_id"), principal.get("device_id"),
                         "auth.pairing_created", str(cur.lastrowid), {"role": role})
         return {"ok": True, "data": {"code": code, "role": role, "expires_in_minutes": minutes}}
+
+    @api.get("/api/auth/audit")
+    def list_auth_audit(limit: int = 100, offset: int = 0):
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        with db() as con:
+            rows = con.execute(
+                "SELECT a.id,a.actor_user_id,u.username,a.device_id,a.action,a.target,a.details_json,a.created_at "
+                "FROM admin_audit_events a LEFT JOIN users u ON u.id=a.actor_user_id "
+                "ORDER BY a.id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return {"ok": True, "data": {"events": [dict(row) for row in rows]}}
 
     @api.get("/api/auth/devices")
     def list_devices():
