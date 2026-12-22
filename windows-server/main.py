@@ -18,15 +18,16 @@ def main():
         cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
         for folder in ("data", "data/thumbnails", "logs"):
             (ROOT / folder).mkdir(parents=True, exist_ok=True)
-        db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
-        initialize_db(db_path)
         server_cfg = cfg.get("server", {})
         configured_host = server_cfg.get("host")
         if configured_host:
             host = str(configured_host)
         else:
             host = "0.0.0.0" if server_cfg.get("lan_enabled", False) else "127.0.0.1"
+        # Validate the security boundary before touching the database or starting workers.
         validate_server_binding(host, cfg)
+        db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
+        initialize_db(db_path)
         port = int(server_cfg.get("port", 8765))
         api = uvicorn.Server(uvicorn.Config(create_app(cfg, ROOT, db_path), host=host, port=port, log_level="warning"))
         thread = threading.Thread(target=api.run, daemon=True, name="StreamCore-API")
