@@ -20,7 +20,7 @@ class PlayerActivity : ComponentActivity() {
                 var user by remember { mutableStateOf("") }
                 var password by remember { mutableStateOf("") }
                 var device by remember { mutableStateOf("android-player-device") }
-                var status by remember { mutableStateOf("Connect this phone to the self-hosted NetBird network, then sign in.") }
+                var status by remember { mutableStateOf("Connect this phone to your private Tailscale network, then sign in.") }
                 val scope = rememberCoroutineScope()
                 Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("STREAMCORE PLAYER", style = MaterialTheme.typography.headlineSmall)

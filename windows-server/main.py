@@ -8,7 +8,7 @@ from server_core import create_app, initialize_db, find_vlc
 from security import validate_server_binding
 from desktop import MainWindow
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 
 def main():
     app = QApplication(sys.argv)
