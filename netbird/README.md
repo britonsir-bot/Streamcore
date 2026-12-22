@@ -18,7 +18,15 @@ Requirements:
 
 Official quickstart: https://docs.netbird.io/selfhosted/selfhosted-quickstart
 
-From the Linux VPS, set your actual DNS name and certificate email, then run the official installer:
+From the Linux VPS, set your actual DNS name and certificate email, then run the repository wrapper (or run the official command directly):
+
+    export NETBIRD_DOMAIN=netbird.example.com
+    export NETBIRD_LETSENCRYPT_EMAIL=admin@example.com
+    sudo -E bash netbird/deploy-linux.sh
+
+The wrapper checks Docker Compose, curl and jq, downloads the current official installer to a temporary file, then executes it. It does not pin or vendor the upstream installer; review the official release and installer before use.
+
+The equivalent official installer command is:
 
     export NETBIRD_DOMAIN=netbird.example.com
     export NETBIRD_LETSENCRYPT_EMAIL=admin@example.com
