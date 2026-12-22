@@ -1,9 +1,13 @@
 from __future__ import annotations
-import hashlib, json, mimetypes, shutil, sqlite3, subprocess
+import hashlib, json, mimetypes, shutil, sqlite3, subprocess, hmac, os, time
+import secrets
 from contextlib import contextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from security import (ACCESS_TOKEN_SECONDS, REFRESH_TOKEN_DAYS, bootstrap_secret, configured_secret,
+                      create_access_token, decode_access_token, hash_pairing_code, hash_password,
+                      hash_refresh_token, new_pairing_code, new_refresh_token, verify_password)
 from search_engine import deduplicate, search_web, search_youtube
 from crawler import inspect_public_page
 from crawler_jobs import CrawlerWorker, enqueue_url
@@ -28,6 +32,43 @@ CREATE TABLE IF NOT EXISTS playback_history(
  completed INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS playback_history_updated_idx ON playback_history(updated_at DESC);
+CREATE TABLE IF NOT EXISTS schema_migrations(
+ version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS users(
+ id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('player','admin')),
+ is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS devices(
+ id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ device_uid TEXT NOT NULL UNIQUE, device_name TEXT NOT NULL,
+ platform TEXT NOT NULL DEFAULT 'android', is_active INTEGER NOT NULL DEFAULT 1,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, last_seen_at TEXT
+);
+CREATE INDEX IF NOT EXISTS devices_user_idx ON devices(user_id,is_active);
+CREATE TABLE IF NOT EXISTS device_pairings(
+ id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE,
+ role TEXT NOT NULL CHECK(role IN ('player','admin')),
+ expires_at TEXT NOT NULL, redeemed_at TEXT, created_by INTEGER REFERENCES users(id),
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS refresh_tokens(
+ id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+ token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL,
+ revoked_at TEXT, replaced_by_hash TEXT,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS refresh_tokens_device_idx ON refresh_tokens(device_id,revoked_at);
+CREATE TABLE IF NOT EXISTS admin_audit_events(
+ id INTEGER PRIMARY KEY, actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+ device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+ action TEXT NOT NULL, target TEXT, details_json TEXT NOT NULL DEFAULT '{}',
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS admin_audit_created_idx ON admin_audit_events(created_at DESC);
 """
 
 @contextmanager
@@ -45,7 +86,9 @@ def initialize_db(path: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite_connection(path) as con:
         con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA foreign_keys=ON")
         con.executescript(SCHEMA)
+        con.execute("INSERT OR IGNORE INTO schema_migrations(version) VALUES(1)")
         # Forward-compatible migration for databases created by earlier V6 builds.
         columns = {row[1] for row in con.execute("PRAGMA table_info(catalogue_pages)")}
         migrations = {
@@ -96,7 +139,12 @@ def find_vlc(configured="auto"):
     return None
 
 def create_app(cfg, root: Path, db_path: Path):
-    api = FastAPI(title="StreamCore Media Server", version="6.0.0")
+    security_cfg = cfg.get("security", {})
+    auth_enabled = bool(security_cfg.get("authentication_enabled", False))
+    api = FastAPI(title="StreamCore Media Server", version="6.0.0",
+                  docs_url=None if auth_enabled else "/docs",
+                  redoc_url=None if auth_enabled else "/redoc",
+                  openapi_url=None if auth_enabled else "/openapi.json")
     crawl_cfg = cfg.get("crawler", {})
     crawler_worker = CrawlerWorker(db_path, interval_seconds=crawl_cfg.get("poll_seconds", 5),
                                    max_attempts=crawl_cfg.get("max_attempts", 3))
@@ -123,6 +171,270 @@ def create_app(cfg, root: Path, db_path: Path):
                 yield con
         finally:
             con.close()
+
+    def write_audit(con, actor_user_id, device_id, action, target=None, details=None):
+        con.execute(
+            "INSERT INTO admin_audit_events(actor_user_id,device_id,action,target,details_json) VALUES(?,?,?,?,?)",
+            (actor_user_id, device_id, action, target, json.dumps(details or {}, separators=(",", ":"))),
+        )
+
+    def issue_session(con, user_id, device_id, role):
+        secret = configured_secret(security_cfg)
+        access_token, access_expiry = create_access_token(user_id, device_id, role, secret)
+        refresh_token = new_refresh_token()
+        refresh_hash = hash_refresh_token(refresh_token)
+        con.execute(
+            "INSERT INTO refresh_tokens(user_id,device_id,token_hash,expires_at) "
+            "VALUES(?,?,?,datetime('now', ?))",
+            (user_id, device_id, refresh_hash, f"+{REFRESH_TOKEN_DAYS} days"),
+        )
+        con.execute("UPDATE devices SET last_seen_at=CURRENT_TIMESTAMP WHERE id=?", (device_id,))
+        return {
+            "access_token": access_token, "token_type": "Bearer",
+            "expires_in": ACCESS_TOKEN_SECONDS, "refresh_token": refresh_token,
+            "refresh_expires_in": REFRESH_TOKEN_DAYS * 86400,
+        }
+
+    def route_role(path):
+        if (path.startswith("/api/crawler/") or path == "/api/library/scan"
+                or path.startswith("/api/admin/") or path.startswith("/api/auth/pairings")
+                or path.startswith("/api/auth/devices")):
+            return "admin"
+        return "player"
+
+    @api.middleware("http")
+    async def enforce_remote_auth(request: Request, call_next):
+        if not auth_enabled:
+            return await call_next(request)
+        path = request.url.path
+        public_paths = {
+            "/api/health", "/api/auth/bootstrap", "/api/auth/pair",
+            "/api/auth/login", "/api/auth/refresh",
+        }
+        if path in public_paths:
+            return await call_next(request)
+        client_host = request.client.host if request.client else ""
+        if security_cfg.get("allow_loopback_local_access", True) and client_host in {"127.0.0.1", "::1", "localhost", "testclient"}:
+            request.state.principal = {"user_id": None, "device_id": None, "role": "admin", "local": True}
+            return await call_next(request)
+        auth_header = request.headers.get("authorization", "")
+        if not auth_header.lower().startswith("bearer "):
+            return JSONResponse({"detail": "Authentication required."}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        try:
+            claims = decode_access_token(auth_header[7:].strip(), configured_secret(security_cfg))
+            user_id, device_id = int(claims["sub"]), int(claims["did"])
+            with db() as con:
+                row = con.execute(
+                    "SELECT u.id,u.role,u.is_active,d.id AS device_id,d.is_active AS device_active "
+                    "FROM users u JOIN devices d ON d.user_id=u.id "
+                    "WHERE u.id=? AND d.id=?",
+                    (user_id, device_id),
+                ).fetchone()
+            if not row or not row["is_active"] or not row["device_active"] or row["role"] != claims["role"]:
+                raise ValueError("Account or device is disabled.")
+            required_role = route_role(path)
+            if required_role == "admin" and row["role"] != "admin":
+                return JSONResponse({"detail": "Administrator permission required."}, status_code=403)
+            request.state.principal = {
+                "user_id": user_id, "device_id": device_id, "role": row["role"], "local": False,
+            }
+        except (ValueError, TypeError, KeyError):
+            return JSONResponse({"detail": "Invalid, expired or revoked credentials."}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        return await call_next(request)
+
+    @api.post("/api/auth/bootstrap")
+    def bootstrap_admin(payload: dict, request: Request):
+        supplied = request.headers.get("x-streamcore-bootstrap-token", "")
+        expected = bootstrap_secret(security_cfg)
+        if not expected or not hmac.compare_digest(supplied, expected):
+            raise HTTPException(401, "Invalid bootstrap credential.")
+        username = str(payload.get("username", "")).strip()
+        password = str(payload.get("password", ""))
+        device_uid = str(payload.get("device_id", "")).strip()
+        device_name = str(payload.get("device_name", "StreamCore Admin")).strip()[:120]
+        if not username or len(username) > 80 or not device_uid or len(device_uid) > 160:
+            raise HTTPException(400, "A valid username and device_id are required.")
+        try:
+            password_hash = hash_password(password)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        with db() as con:
+            if con.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                raise HTTPException(409, "Administrator bootstrap has already been completed.")
+            cur = con.execute(
+                "INSERT INTO users(username,password_hash,role) VALUES(?,?,'admin')",
+                (username, password_hash),
+            )
+            user_id = int(cur.lastrowid)
+            cur = con.execute(
+                "INSERT INTO devices(user_id,device_uid,device_name,platform,last_seen_at) "
+                "VALUES(?,?,?,'android',CURRENT_TIMESTAMP)",
+                (user_id, device_uid, device_name),
+            )
+            device_id = int(cur.lastrowid)
+            write_audit(con, user_id, device_id, "auth.bootstrap", "initial-admin")
+            tokens = issue_session(con, user_id, device_id, "admin")
+        return {"ok": True, "data": {"user": {"id": user_id, "username": username, "role": "admin"},
+                                      "device_id": device_id, **tokens}}
+
+    @api.post("/api/auth/pair")
+    def redeem_pairing(payload: dict):
+        code = str(payload.get("code", "")).strip()
+        username = str(payload.get("username", "")).strip()
+        password = str(payload.get("password", ""))
+        device_uid = str(payload.get("device_id", "")).strip()
+        device_name = str(payload.get("device_name", "Android device")).strip()[:120]
+        platform = str(payload.get("platform", "android")).strip()[:40]
+        if not all((code, username, device_uid)) or len(username) > 80 or len(device_uid) > 160:
+            raise HTTPException(400, "Pairing code, username and device_id are required.")
+        try:
+            password_hash = hash_password(password)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        with db() as con:
+            invitation = con.execute(
+                "SELECT * FROM device_pairings WHERE code_hash=? AND redeemed_at IS NULL "
+                "AND expires_at>CURRENT_TIMESTAMP",
+                (hash_pairing_code(code),),
+            ).fetchone()
+            if not invitation:
+                raise HTTPException(400, "Pairing code is invalid, expired or already used.")
+            try:
+                cur = con.execute(
+                    "INSERT INTO users(username,password_hash,role) VALUES(?,?,?)",
+                    (username, password_hash, invitation["role"]),
+                )
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, "Username is already registered.")
+            user_id = int(cur.lastrowid)
+            try:
+                cur = con.execute(
+                    "INSERT INTO devices(user_id,device_uid,device_name,platform,last_seen_at) "
+                    "VALUES(?,?,?,?,CURRENT_TIMESTAMP)",
+                    (user_id, device_uid, device_name, platform),
+                )
+            except sqlite3.IntegrityError:
+                raise HTTPException(409, "This device is already registered.")
+            device_id = int(cur.lastrowid)
+            con.execute("UPDATE device_pairings SET redeemed_at=CURRENT_TIMESTAMP WHERE id=?",
+                        (invitation["id"],))
+            write_audit(con, user_id, device_id, "auth.device_paired", str(device_id))
+            tokens = issue_session(con, user_id, device_id, invitation["role"])
+        return {"ok": True, "data": {"user": {"id": user_id, "username": username,
+                                               "role": invitation["role"]},
+                                      "device_id": device_id, **tokens}}
+
+    @api.post("/api/auth/login")
+    def login(payload: dict):
+        username = str(payload.get("username", "")).strip()
+        password = str(payload.get("password", ""))
+        device_uid = str(payload.get("device_id", "")).strip()
+        if not username or not password or not device_uid:
+            raise HTTPException(400, "username, password and paired device_id are required.")
+        with db() as con:
+            row = con.execute(
+                "SELECT u.id,u.username,u.password_hash,u.role,u.is_active,d.id AS device_id,d.is_active AS device_active "
+                "FROM users u JOIN devices d ON d.user_id=u.id WHERE u.username=? COLLATE NOCASE AND d.device_uid=?",
+                (username, device_uid),
+            ).fetchone()
+            if not row or not row["is_active"] or not row["device_active"] or not verify_password(password, row["password_hash"]):
+                raise HTTPException(401, "Invalid credentials or unpaired device.")
+            tokens = issue_session(con, row["id"], row["device_id"], row["role"])
+            write_audit(con, row["id"], row["device_id"], "auth.login", str(row["device_id"]))
+        return {"ok": True, "data": {"user": {"id": row["id"], "username": row["username"],
+                                               "role": row["role"]},
+                                      "device_id": row["device_id"], **tokens}}
+
+    @api.post("/api/auth/refresh")
+    def refresh_session(payload: dict):
+        supplied = str(payload.get("refresh_token", "")).strip()
+        if not supplied:
+            raise HTTPException(400, "refresh_token is required.")
+        token_hash = hash_refresh_token(supplied)
+        with db() as con:
+            row = con.execute("SELECT * FROM refresh_tokens WHERE token_hash=?", (token_hash,)).fetchone()
+            if not row:
+                raise HTTPException(401, "Invalid refresh token.")
+            if row["revoked_at"]:
+                con.execute(
+                    "UPDATE refresh_tokens SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP) WHERE device_id=?",
+                    (row["device_id"],),
+                )
+                write_audit(con, row["user_id"], row["device_id"], "auth.refresh_reuse_detected")
+                raise HTTPException(401, "Refresh token reuse detected; device sessions revoked.")
+            if row["expires_at"] <= time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()):
+                con.execute("UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE id=?", (row["id"],))
+                raise HTTPException(401, "Refresh token expired.")
+            user = con.execute("SELECT role,is_active FROM users WHERE id=?", (row["user_id"],)).fetchone()
+            device = con.execute("SELECT is_active FROM devices WHERE id=?", (row["device_id"],)).fetchone()
+            if not user or not device or not user["is_active"] or not device["is_active"]:
+                raise HTTPException(401, "Account or device is disabled.")
+            tokens = issue_session(con, row["user_id"], row["device_id"], user["role"])
+            con.execute(
+                "UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP,replaced_by_hash=? WHERE id=?",
+                (hash_refresh_token(tokens["refresh_token"]), row["id"]),
+            )
+        return {"ok": True, "data": tokens}
+
+    @api.post("/api/auth/logout")
+    def logout(payload: dict, request: Request):
+        supplied = str(payload.get("refresh_token", "")).strip()
+        principal = getattr(request.state, "principal", {})
+        if supplied and principal.get("device_id"):
+            with db() as con:
+                con.execute(
+                    "UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE token_hash=? AND device_id=?",
+                    (hash_refresh_token(supplied), principal["device_id"]),
+                )
+                write_audit(con, principal.get("user_id"), principal.get("device_id"), "auth.logout")
+        return {"ok": True, "data": {"logged_out": True}}
+
+    @api.post("/api/auth/pairings")
+    def create_pairing(payload: dict, request: Request):
+        role = str(payload.get("role", "player")).strip().lower()
+        if role not in {"player", "admin"}:
+            raise HTTPException(400, "role must be player or admin.")
+        try:
+            minutes = max(1, min(60, int(payload.get("expires_in_minutes", 15))))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "expires_in_minutes must be an integer.")
+        principal = request.state.principal
+        code = new_pairing_code()
+        with db() as con:
+            cur = con.execute(
+                "INSERT INTO device_pairings(code_hash,role,expires_at,created_by) "
+                "VALUES(?,?,datetime('now', ?),?)",
+                (hash_pairing_code(code), role, f"+{minutes} minutes", principal.get("user_id")),
+            )
+            write_audit(con, principal.get("user_id"), principal.get("device_id"),
+                        "auth.pairing_created", str(cur.lastrowid), {"role": role})
+        return {"ok": True, "data": {"code": code, "role": role, "expires_in_minutes": minutes}}
+
+    @api.get("/api/auth/devices")
+    def list_devices():
+        with db() as con:
+            rows = con.execute(
+                "SELECT d.id,d.user_id,u.username,u.role,d.device_uid,d.device_name,d.platform,"
+                "d.is_active,d.created_at,d.last_seen_at FROM devices d JOIN users u ON u.id=d.user_id "
+                "ORDER BY d.id DESC"
+            ).fetchall()
+        return {"ok": True, "data": {"devices": [dict(row) for row in rows]}}
+
+    @api.post("/api/auth/devices/{device_id}/revoke")
+    def revoke_device(device_id: int, request: Request):
+        principal = request.state.principal
+        with db() as con:
+            row = con.execute("SELECT id FROM devices WHERE id=?", (device_id,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Device not found.")
+            con.execute("UPDATE devices SET is_active=0 WHERE id=?", (device_id,))
+            con.execute("UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE device_id=?",
+                        (device_id,))
+            write_audit(con, principal.get("user_id"), principal.get("device_id"),
+                        "auth.device_revoked", str(device_id))
+        return {"ok": True, "data": {"device_id": device_id, "revoked": True}}
 
     def safe_media_path(raw):
         path = Path(raw).resolve()
