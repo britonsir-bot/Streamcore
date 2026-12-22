@@ -32,7 +32,7 @@ crawler:
 security:
   # Remote access requires authentication and strong secrets supplied through environment variables.
   authentication_enabled: false
-  # Set STREAMCORE_AUTH_SECRET and STREAMCORE_BOOTSTRAP_TOKEN before enabling authentication.
+  # Set STREAMCORE_AUTH_SECRET before enabling authentication. Set the bootstrap token only for initial setup.
   # Never commit real secrets to config.yaml or source control.
   token_secret: ""
   bootstrap_token: ""
