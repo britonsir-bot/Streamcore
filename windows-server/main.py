@@ -21,9 +21,11 @@ def main():
         db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
         initialize_db(db_path)
         server_cfg = cfg.get("server", {})
-        host = str(server_cfg.get("host") or (
-            "0.0.0.0" if server_cfg.get("lan_enabled", False) else "127.0.0.1"
-        ))
+        configured_host = server_cfg.get("host")
+        if configured_host:
+            host = str(configured_host)
+        else:
+            host = "0.0.0.0" if server_cfg.get("lan_enabled", False) else "127.0.0.1"
         validate_server_binding(host, cfg)
         port = int(server_cfg.get("port", 8765))
         api = uvicorn.Server(uvicorn.Config(create_app(cfg, ROOT, db_path), host=host, port=port, log_level="warning"))
