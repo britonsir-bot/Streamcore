@@ -89,6 +89,8 @@ class RemoteAuthTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/crawler/jobs", headers=player_headers,
                                           json={"url": "https://example.org"}).status_code, 403)
         self.assertEqual(self.client.get("/api/crawler/jobs", headers=admin_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/audit", headers=admin_headers).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/audit", headers=player_headers).status_code, 403)
         self.assertEqual(self.client.post("/api/auth/pairings", headers=player_headers,
                                           json={"role": "player"}).status_code, 403)
 
