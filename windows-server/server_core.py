@@ -358,14 +358,17 @@ def create_app(cfg, root: Path, db_path: Path):
             if not row:
                 raise HTTPException(401, "Invalid refresh token.")
             if row["revoked_at"]:
+                con.execute("UPDATE devices SET is_active=0 WHERE id=?", (row["device_id"],))
                 con.execute(
                     "UPDATE refresh_tokens SET revoked_at=COALESCE(revoked_at,CURRENT_TIMESTAMP) WHERE device_id=?",
                     (row["device_id"],),
                 )
                 write_audit(con, row["user_id"], row["device_id"], "auth.refresh_reuse_detected")
+                con.commit()
                 raise HTTPException(401, "Refresh token reuse detected; device sessions revoked.")
             if row["expires_at"] <= time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()):
                 con.execute("UPDATE refresh_tokens SET revoked_at=CURRENT_TIMESTAMP WHERE id=?", (row["id"],))
+                con.commit()
                 raise HTTPException(401, "Refresh token expired.")
             user = con.execute("SELECT role,is_active FROM users WHERE id=?", (row["user_id"],)).fetchone()
             device = con.execute("SELECT is_active FROM devices WHERE id=?", (row["device_id"],)).fetchone()
