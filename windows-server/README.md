@@ -13,7 +13,20 @@ This repository is being developed as a two-part system:
 
 Add absolute media folders to `windows-server/config.yaml` under `paths.media_roots`, restart and use Scan.
 
-Default API: `http://127.0.0.1:8765`. To allow Android/LAN access set `server.lan_enabled: true`, allow TCP port 8765 on Windows Firewall for Private networks, and connect using the Windows PC's LAN IPv4 address. Do not expose this unauthenticated development API to the public Internet.
+Default API: `http://127.0.0.1:8765`. Local-only mode is the default. StreamCore now refuses to bind to a non-loopback address unless remote authentication is enabled and both authentication/bootstrap secrets are configured.
+
+For a protected LAN or NetBird deployment:
+
+1. Set `security.authentication_enabled: true` in `config.yaml`.
+2. Set strong secrets in the Windows process environment; do not commit them:
+   - `STREAMCORE_AUTH_SECRET` (at least 32 UTF-8 bytes)
+   - `STREAMCORE_BOOTSTRAP_TOKEN` (at least 32 UTF-8 bytes)
+3. For a NetBird-only listener, set `server.host` to the Windows machine's NetBird interface IP. If you deliberately use `server.lan_enabled: true`, the server binds to all interfaces; restrict the Windows Firewall rule to the required private/NetBird peers.
+4. Restart StreamCore. The API rejects unsafe network binding before initializing its database or workers.
+5. Bootstrap the first administrator exactly once using `POST /api/auth/bootstrap` and the `X-StreamCore-Bootstrap-Token` header. Supply a username, a password of at least 12 characters, and a stable device ID. The response contains the initial session tokens; store them securely.
+6. Use the authenticated administrator session to create one-time invitations with `POST /api/auth/pairings`. Redeem each invitation from its paired device using `POST /api/auth/pair`.
+
+Authentication-enabled mode disables the interactive API documentation endpoints. Keep the bootstrap token private and rotate/remove it from the process environment after initial setup. Do not expose the API directly to the public Internet; use the private NetBird network and firewall restrictions.
 
 ## Desktop application experience
 
@@ -61,3 +74,22 @@ Install the new dependencies by rerunning `run.ps1` after updating the branch, o
 
 ## Current development status
 This is an integration baseline, not a claim that all V6 requirements are complete. Secure authentication and pairing, HTTP byte-range streaming hardening, transcoding, full VLC transport controls, local artwork caching, Android remote playback and automated Windows packaging remain to be completed and tested. The recursive crawler and scheduled source refresh are implemented in this milestone but still require passing CI and runtime testing against representative sites before production use.
+
+
+## Remote authentication foundation
+
+The remote security milestone adds:
+
+- One-time administrator bootstrap protected by `STREAMCORE_BOOTSTRAP_TOKEN`.
+- Password hashing using PBKDF2-HMAC-SHA256 with a per-password random salt.
+- Separate `player` and `admin` account roles.
+- One-time, expiring device-pairing invitations.
+- Device registration, deactivation and session revocation.
+- Short-lived HMAC-SHA256 access tokens and rotating opaque refresh tokens stored only as hashes.
+- Refresh-token reuse detection, device-session revocation and authentication audit events.
+- API authorization middleware. Crawler management, pairing administration, device administration and library scanning require the admin role; ordinary catalogue/playback APIs require an authenticated player or admin.
+- Loopback-only local desktop access can remain enabled with `security.allow_loopback_local_access`.
+
+The first administrator is created through `POST /api/auth/bootstrap`. Subsequent devices are invited by an administrator. Pairing creates a user account and binds its first device; login is limited to a previously paired device. Device revocation immediately blocks its access tokens.
+
+The authentication tables are created through an idempotent schema migration. Existing media, crawler and playback tables are retained. The first remote-security milestone does not build APKs and does not deploy NetBird; Android API integration and network deployment follow after the server boundary is verified by Windows CI.
