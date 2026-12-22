@@ -29,14 +29,29 @@ def main():
         db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
         initialize_db(db_path)
         port = int(server_cfg.get("port", 8765))
-        api = uvicorn.Server(uvicorn.Config(create_app(cfg, ROOT, db_path), host=host, port=port, log_level="warning"))
-        thread = threading.Thread(target=api.run, daemon=True, name="StreamCore-API")
-        thread.start()
-        window = MainWindow(cfg, ROOT, find_vlc(cfg.get("vlc", {}).get("executable", "auto")), host, port)
+        api_app = create_app(cfg, ROOT, db_path)
+        # A dedicated NetBird bind gets a second loopback listener so the Windows
+        # desktop continues to use 127.0.0.1 without receiving a remote token.
+        bind_hosts = [host]
+        if host not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
+            bind_hosts.insert(0, "127.0.0.1")
+        servers = [
+            uvicorn.Server(uvicorn.Config(api_app, host=bind_host, port=port, log_level="warning"))
+            for bind_host in bind_hosts
+        ]
+        threads = [
+            threading.Thread(target=server.run, daemon=True, name=f"StreamCore-API-{index}")
+            for index, server in enumerate(servers)
+        ]
+        for thread in threads:
+            thread.start()
+        window = MainWindow(cfg, ROOT, find_vlc(cfg.get("vlc", {}).get("executable", "auto")), "127.0.0.1", port)
         window.show()
         code = app.exec()
-        api.should_exit = True
-        thread.join(timeout=5)
+        for server in servers:
+            server.should_exit = True
+        for thread in threads:
+            thread.join(timeout=5)
         return code
     except Exception as exc:
         QMessageBox.critical(None, "StreamCore startup error", str(exc))
