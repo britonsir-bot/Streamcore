@@ -21,7 +21,7 @@ For a protected LAN or NetBird deployment:
 2. Set strong secrets in the Windows process environment; do not commit them:
    - `STREAMCORE_AUTH_SECRET` (at least 32 UTF-8 bytes)
    - `STREAMCORE_BOOTSTRAP_TOKEN` (at least 32 UTF-8 bytes)
-3. For a NetBird-only listener, set `server.host` to the Windows machine's NetBird interface IP. If you deliberately use `server.lan_enabled: true`, the server binds to all interfaces; restrict the Windows Firewall rule to the required private/NetBird peers.
+3. For a NetBird-only listener, set `server.host` to the Windows machine's NetBird interface IP. StreamCore then starts a separate loopback listener for the desktop and a remote listener on that NetBird IP. If you deliberately use `server.lan_enabled: true`, the server binds to all interfaces; restrict the Windows Firewall rule to the required private/NetBird peers.
 4. Restart StreamCore. The API rejects unsafe network binding before initializing its database or workers.
 5. Bootstrap the first administrator exactly once using `POST /api/auth/bootstrap` and the `X-StreamCore-Bootstrap-Token` header. Supply a username, a password of at least 12 characters, and a stable device ID. The response contains the initial session tokens; store them securely.
 6. Use the authenticated administrator session to create one-time invitations with `POST /api/auth/pairings`. Redeem each invitation from its paired device using `POST /api/auth/pair`.
