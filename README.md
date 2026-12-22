@@ -27,3 +27,12 @@ For remote personal use, install the official [Tailscale client](https://tailsca
 The Windows API binds to localhost by default. Remote access requires authentication and a strong `STREAMCORE_AUTH_SECRET`; bind the remote listener only to the Windows Tailscale IPv4 address and scope Windows Firewall to the Tailscale interface. Do not enable broad LAN binding, port-forward the API, or expose it to the public Internet. Tailscale provides private encrypted connectivity; StreamCore still enforces its own Player/Admin authorization.
 
 This branch is an integration baseline. See [windows-server/README.md](windows-server/README.md) for implemented functionality and remaining work. CI builds the Android app and runs Windows API/database tests.
+
+
+## Build packages
+
+Pushing to `feature/windows-vlc-server-v6` runs the package workflows:
+- **Windows x64:** `StreamCore.exe` in a self-contained PyInstaller folder package. Install VLC 64-bit separately.
+- **Android:** debug APKs for the preserved legacy app, StreamCore Player and StreamCore Admin.
+
+Download the generated files from the successful run's **Artifacts** section in GitHub Actions. Debug APKs are for testing, not Play Store release signing. The Android apps require the official Tailscale app to be connected for remote use.
