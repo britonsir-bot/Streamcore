@@ -115,8 +115,3 @@ def validate_server_binding(host: str, cfg: dict[str, Any]) -> None:
                 "Remote authentication requires STREAMCORE_AUTH_SECRET or security.token_secret "
                 "with at least 32 UTF-8 bytes."
             )
-        if len(bootstrap_secret(security).encode("utf-8")) < 32:
-            raise ValueError(
-                "Initial administrator setup requires STREAMCORE_BOOTSTRAP_TOKEN or "
-                "security.bootstrap_token with at least 32 UTF-8 bytes."
-            )
