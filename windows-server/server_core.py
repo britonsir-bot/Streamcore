@@ -249,7 +249,9 @@ def create_app(cfg, root: Path, db_path: Path):
     def bootstrap_admin(payload: dict, request: Request):
         supplied = request.headers.get("x-streamcore-bootstrap-token", "")
         expected = bootstrap_secret(security_cfg)
-        if not expected or not hmac.compare_digest(supplied, expected):
+        if not expected:
+            raise HTTPException(503, "Initial administrator bootstrap is not configured.")
+        if not hmac.compare_digest(supplied, expected):
             raise HTTPException(401, "Invalid bootstrap credential.")
         username = str(payload.get("username", "")).strip()
         password = str(payload.get("password", ""))
