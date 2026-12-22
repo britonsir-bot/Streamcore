@@ -1,5 +1,6 @@
 from __future__ import annotations
 import sys, threading, logging, shutil
+from copy import deepcopy
 from pathlib import Path
 import yaml, uvicorn
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -29,15 +30,19 @@ def main():
         db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
         initialize_db(db_path)
         port = int(server_cfg.get("port", 8765))
-        api_app = create_app(cfg, ROOT, db_path)
-        # A dedicated NetBird bind gets a second loopback listener so the Windows
-        # desktop continues to use 127.0.0.1 without receiving a remote token.
-        bind_hosts = [host]
+        # A dedicated NetBird bind gets a separate loopback API listener so the
+        # desktop can keep using 127.0.0.1. Only the local app owns the crawler worker.
         if host not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
-            bind_hosts.insert(0, "127.0.0.1")
+            local_app = create_app(cfg, ROOT, db_path)
+            remote_cfg = deepcopy(cfg)
+            remote_cfg.setdefault("crawler", {})["worker_enabled"] = False
+            remote_app = create_app(remote_cfg, ROOT, db_path)
+            app_bindings = [("127.0.0.1", local_app), (host, remote_app)]
+        else:
+            app_bindings = [(host, create_app(cfg, ROOT, db_path))]
         servers = [
-            uvicorn.Server(uvicorn.Config(api_app, host=bind_host, port=port, log_level="warning"))
-            for bind_host in bind_hosts
+            uvicorn.Server(uvicorn.Config(api_instance, host=bind_host, port=port, log_level="warning"))
+            for bind_host, api_instance in app_bindings
         ]
         threads = [
             threading.Thread(target=server.run, daemon=True, name=f"StreamCore-API-{index}")
