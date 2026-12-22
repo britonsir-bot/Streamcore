@@ -139,3 +139,23 @@ Do not deploy NetBird, expose the server publicly, split/build APKs or change th
 - Security events are auditable without logging credentials or secrets.
 - Windows CI passes against the updated branch.
 - No APK is built or uploaded.
+
+
+## Follow-up implementation status — 2026-12-22
+
+The first server-side authentication milestone has since been implemented on this branch:
+
+- Added startup validation that refuses non-loopback binding unless authentication is enabled and a strong `STREAMCORE_AUTH_SECRET` is configured.
+- Added a separate loopback listener when a dedicated NetBird interface address is configured, preserving the existing desktop's `127.0.0.1` API access. The remote listener uses the same SQLite database; only the local app instance starts the crawler worker.
+- Added idempotent SQLite schema creation for users, devices, one-time pairing invitations, refresh tokens, audit events and schema migration tracking.
+- Added PBKDF2-HMAC-SHA256 password hashing with random salts.
+- Added one-time administrator bootstrap, one-time device pairing, paired-device login, access-token expiry, refresh-token rotation/reuse detection, device revocation and authentication audit history.
+- Added middleware that separates player and administrator access for crawler, library-scan, pairing, device and audit routes.
+- Added automated tests for safe binding, bootstrap, pairing reuse, login, refresh rotation, device revocation and Player/Admin separation.
+- Added the current endpoint contract in [REMOTE_AUTH_API.md](REMOTE_AUTH_API.md).
+
+**Windows CI:** Run #172 completed successfully, including Python compilation and API/database tests: https://github.com/britonsir-bot/Streamcore/actions/runs/51008396755
+
+**Not yet complete:** TLS/certificate deployment, authentication endpoint rate limiting, user-scoped playback history, API versioning, actual NetBird deployment and end-to-end tests across independent networks, Android Player/Admin implementation, and release APK builds.
+
+No APK was built as part of this milestone. The original audit findings above remain the baseline snapshot; this section records the implementation that followed it.
