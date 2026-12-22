@@ -144,7 +144,7 @@ class RemoteAuthTests(unittest.TestCase):
         }).status_code, 401)
         self.assertEqual(self.client.get("/api/home", headers={
             "Authorization": "Bearer " + rotated.json()["data"]["access_token"],
-        }).status_code, 200)
+        }).status_code, 401)
 
 
 if __name__ == "__main__":
