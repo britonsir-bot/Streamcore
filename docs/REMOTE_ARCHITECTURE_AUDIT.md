@@ -12,7 +12,7 @@ The existing branch is a useful Windows + Android integration baseline. It alrea
 
 It is **not ready for remote Internet access**. The current API has no implemented authentication or authorization, the Android client is LAN-oriented and uses cleartext HTTP, and the Android project is still a single application module. Do not expose the current API through public port forwarding or a public reverse proxy.
 
-The recommended direction is to preserve one Windows backend and introduce two separately packaged Android clients (Player and Admin), sharing an Android core module and API contract. NetBird is a replaceable network transport; StreamCore must not depend on NetBird-specific APIs.
+The recommended direction is to preserve one Windows backend and introduce two separately packaged Android clients (Player and Admin), sharing an Android core module and API contract. Tailscale is a replaceable network transport; StreamCore must not depend on Tailscale-specific APIs.
 
 ## Verified repository state
 
@@ -50,7 +50,7 @@ The recommended direction is to preserve one Windows backend and introduce two s
 
 **Risk:** It cannot meet the cross-network authenticated-client requirement as currently implemented.
 
-**Required change:** Replace the hard-coded LAN assumption with a secure server profile and pairing/login flow. Use HTTPS for application traffic, persist credentials with Android Keystore, handle token refresh/revocation, and show connection state. Do not embed NetBird-specific logic in feature screens.
+**Required change:** Replace the hard-coded LAN assumption with a secure server profile and pairing/login flow. Use HTTPS for application traffic, persist credentials with Android Keystore, handle token refresh/revocation, and show connection state. Do not embed Tailscale-specific logic in feature screens.
 
 ### P1 — Android project needs two app identities and shared code
 
@@ -73,7 +73,7 @@ Choose distinct package IDs, app names and signing/release identities. Preserve 
 
 **Evidence:** `main.py` starts Uvicorn in a daemon thread and uses a configuration-controlled host. The sample configuration defaults to loopback, which is safe, but the code does not enforce an authentication precondition for LAN binding.
 
-**Required change:** Add explicit server startup validation, a deliberate remote-access mode, shutdown tests and a documented Windows Firewall policy. NetBird connectivity should be an optional network adapter/profile, not a dependency of local startup.
+**Required change:** Add explicit server startup validation, a deliberate remote-access mode, shutdown tests and a documented Windows Firewall policy. Tailscale connectivity should be an optional network adapter/profile, not a dependency of local startup.
 
 ### P2 — Test coverage is not yet sufficient for remote release
 
@@ -87,7 +87,7 @@ Choose distinct package IDs, app names and signing/release identities. Preserve 
 
 **Evidence:** Root and Windows README instructions describe entering the Windows LAN address and explicitly warn that authentication is not implemented.
 
-**Required change:** Keep those instructions accurate until remote authentication is complete. Then document NetBird self-hosting, peer enrollment, private addressing, relay fallback, device pairing, recovery and firewall rules.
+**Required change:** Keep those instructions accurate until remote authentication is complete. Then document Tailscale self-hosting, peer enrollment, private addressing, relay fallback, device pairing, recovery and firewall rules.
 
 ## Existing functionality to preserve
 
@@ -108,7 +108,7 @@ Do not rewrite the crawler or create a second catalogue/backend for the Android 
 2. **Server identity and auth:** Add users, roles, device records, one-time pairing, token refresh/revocation and audit events.
 3. **Route authorization:** Classify every route and apply player/admin permissions. Keep a deliberate local desktop service identity rather than bypassing all security checks.
 4. **API versioning:** Introduce `/api/v1` contracts for authentication, devices, player, playback and admin. Migrate existing clients incrementally; preserve legacy routes for local compatibility until cutover.
-5. **Network adapter:** Document and deploy self-hosted NetBird. The Windows service and Android clients should only need a reachable HTTPS server base URL.
+5. **Network adapter:** Document and deploy managed Tailscale. The Windows service and Android clients should only need a reachable HTTPS server base URL.
 6. **Streaming hardening:** Add authorized byte-range sessions, progress and resume.
 7. **Android refactor:** Split shared/player/admin Gradle modules; implement Player and Admin against the stable API.
 8. **Integration and release:** Test different networks, NAT traversal, relay fallback, concurrent streaming, revocation and recovery. Only then produce the two APKs.
@@ -124,7 +124,7 @@ The first coding sprint should be limited to the Windows server:
 - Preserve local desktop functionality through an explicit local service context.
 - Add Windows CI coverage.
 
-Do not deploy NetBird, expose the server publicly, split/build APKs or change the crawler in this sprint. These are subsequent milestones after the authentication boundary is proven.
+Do not deploy Tailscale, expose the server publicly, split/build APKs or change the crawler in this sprint. These are subsequent milestones after the authentication boundary is proven.
 
 ## Acceptance criteria for the first sprint
 
@@ -146,7 +146,7 @@ Do not deploy NetBird, expose the server publicly, split/build APKs or change th
 The first server-side authentication milestone has since been implemented on this branch:
 
 - Added startup validation that refuses non-loopback binding unless authentication is enabled and a strong `STREAMCORE_AUTH_SECRET` is configured.
-- Added a separate loopback listener when a dedicated NetBird interface address is configured, preserving the existing desktop's `127.0.0.1` API access. The remote listener uses the same SQLite database; only the local app instance starts the crawler worker.
+- Added a separate loopback listener when a dedicated Tailscale interface address is configured, preserving the existing desktop's `127.0.0.1` API access. The remote listener uses the same SQLite database; only the local app instance starts the crawler worker.
 - Added idempotent SQLite schema creation for users, devices, one-time pairing invitations, refresh tokens, audit events and schema migration tracking.
 - Added PBKDF2-HMAC-SHA256 password hashing with random salts.
 - Added one-time administrator bootstrap, one-time device pairing, paired-device login, access-token expiry, refresh-token rotation/reuse detection, device revocation and authentication audit history.
@@ -156,6 +156,13 @@ The first server-side authentication milestone has since been implemented on thi
 
 **Windows CI:** Run #172 completed successfully, including Python compilation and API/database tests: https://github.com/britonsir-bot/Streamcore/actions/runs/51008396755
 
-**Not yet complete:** TLS/certificate deployment, authentication endpoint rate limiting, user-scoped playback history, API versioning, actual NetBird deployment and end-to-end tests across independent networks, Android Player/Admin implementation, and release APK builds.
+**Not yet complete:** TLS/certificate deployment, authentication endpoint rate limiting, user-scoped playback history, API versioning, actual Tailscale deployment and end-to-end tests across independent networks, Android Player/Admin implementation, and release APK builds.
 
 No APK was built as part of this milestone. The original audit findings above remain the baseline snapshot; this section records the implementation that followed it.
+
+
+## Networking decision update — 2026-12-22
+
+The original self-hosted overlay recommendation is superseded. StreamCore personal remote access now uses the managed Tailscale service. Do not deploy a self-hosted coordination server, rent a VPS, buy a domain, or configure public DNS for this setup. Install the official Tailscale client on the Windows server and both Android devices, authenticate them into one tailnet, and bind StreamCore's remote API to the Windows Tailscale IPv4 address. Use the Tailscale interface for the Windows Firewall allow rule. The StreamCore API remains protected by its own authentication and Player/Admin authorization.
+
+Tailscale enrollment, mobile-data connectivity, direct-versus-relay path behavior, and real streaming throughput remain operator validation tasks. The repository does not claim those tests have been performed.

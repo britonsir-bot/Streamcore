@@ -30,7 +30,7 @@ def main():
         db_path = ROOT / cfg.get("paths", {}).get("database", "data/streamcore.db")
         initialize_db(db_path)
         port = int(server_cfg.get("port", 8765))
-        # A dedicated NetBird bind gets a separate loopback API listener so the
+        # A dedicated Tailscale bind gets a separate loopback API listener so the
         # desktop can keep using 127.0.0.1. Only the local app owns the crawler worker.
         if host not in {"127.0.0.1", "::1", "localhost", "0.0.0.0"}:
             local_app = create_app(cfg, ROOT, db_path)
