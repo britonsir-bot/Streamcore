@@ -63,6 +63,10 @@ class RemoteAuthTests(unittest.TestCase):
                 "authentication_enabled": True, "token_secret": "short", "bootstrap_token": "x" * 40,
             }})
         validate_server_binding("127.0.0.1", {"security": {"authentication_enabled": False}})
+        # The bootstrap secret is needed only for first-time setup and may be removed later.
+        validate_server_binding("100.100.1.2", {"security": {
+            "authentication_enabled": True, "token_secret": "x" * 40,
+        }})
 
     def test_bootstrap_is_one_time_and_requires_secret(self):
         denied = self.client.post("/api/auth/bootstrap", json={
