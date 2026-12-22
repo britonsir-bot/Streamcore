@@ -4,6 +4,8 @@ product:
 server:
   host: 127.0.0.1
   port: 8765
+  # Set to a dedicated NetBird interface address for remote-only binding.
+  # Keep 127.0.0.1 for local-only operation.
   lan_enabled: false
 paths:
   database: data/streamcore.db
@@ -28,5 +30,11 @@ crawler:
   max_links_per_page: 40
   recrawl_interval_hours: 24
 security:
-  # LAN mode is intended for a trusted private network only.
+  # Remote access requires authentication and strong secrets supplied through environment variables.
   authentication_enabled: false
+  # Set STREAMCORE_AUTH_SECRET and STREAMCORE_BOOTSTRAP_TOKEN before enabling authentication.
+  # Never commit real secrets to config.yaml or source control.
+  token_secret: ""
+  bootstrap_token: ""
+  # Permit the local Windows desktop process to use the API without a remote token.
+  allow_loopback_local_access: true
