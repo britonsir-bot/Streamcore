@@ -1,8 +1,8 @@
-name: Android APK Build
+name: Android APK Build (Manual Only)
 
 on:
-  push:
-    branches: [main]
+  # Deliberately manual during the Windows crawler milestone.
+  # No APK is built or uploaded by branch pushes or pull requests.
   workflow_dispatch:
 
 permissions:
@@ -15,21 +15,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
-
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
