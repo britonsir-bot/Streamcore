@@ -16,9 +16,9 @@ jobs:
         working-directory: windows-server
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: 'x64'
@@ -50,12 +50,12 @@ jobs:
           5. Add your media folders under paths.media_roots in config.yaml.
           6. For remote access, install Tailscale on this PC and both Android devices,
              then follow the repository's tailscale/README.md.
-          
+
           The server stores its database, logs and thumbnails beside the executable.
           Keep this folder writable and backed up. Do not expose port 8765 publicly.
           '@ | Set-Content -Encoding UTF8 dist/StreamCore/README-FIRST-RUN.txt
       - name: Upload Windows x64 package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: StreamCore-Windows-x64
           path: windows-server/dist/StreamCore/
