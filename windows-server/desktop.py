@@ -111,16 +111,27 @@ class MainWindow(QMainWindow):
         self.nav.setCurrentRow(0)
 
         self.setStyleSheet("""
-        QMainWindow,QWidget{background:#11161d;color:#edf1f5;font-family:'Segoe UI';}
-        QWidget#sidebar{background:#171e27;border-right:1px solid #293440;min-width:220px;max-width:220px;}
-        QListWidget#navigation{background:transparent;border:0;color:#cbd5df;outline:0;}
-        QListWidget#navigation::item{padding:10px 12px;margin:2px 0;border-radius:6px;}
-        QListWidget#navigation::item:selected{background:#303d4b;color:white;}
-        QLineEdit,QComboBox,QSpinBox,QTextEdit{background:#202a35;border:1px solid #3a4857;border-radius:7px;padding:9px;color:#f4f6f8;}
-        QPushButton{background:#344252;border:0;border-radius:7px;padding:9px 14px;color:white;}
-        QPushButton:hover{background:#465a6d;}
-        QFrame#contentCard{background:#1a222c;border:1px solid #2c3946;border-radius:9px;}
-        QLabel#muted{color:#94a3b3;}
+        *{font-family:'Segoe UI';}
+        QMainWindow,QWidget{background:#101214;color:#f2f1ed;}
+        QWidget#sidebar{background:#17191b;border-right:1px solid #292c2e;min-width:238px;max-width:238px;}
+        QListWidget#navigation{background:transparent;border:0;color:#a9adae;outline:0;font-size:13px;padding-top:5px;}
+        QListWidget#navigation::item{padding:12px 14px;margin:3px 0;border-radius:8px;}
+        QListWidget#navigation::item:hover{background:#242729;color:#f4f2ed;}
+        QListWidget#navigation::item:selected{background:#343126;color:#e7c879;border-left:3px solid #d6b65f;padding-left:11px;}
+        QLineEdit,QComboBox,QSpinBox,QTextEdit{background:#1b1e20;border:1px solid #34383a;border-radius:8px;padding:11px;color:#f2f1ed;selection-background-color:#9a7d3f;}
+        QLineEdit:focus,QComboBox:focus,QSpinBox:focus,QTextEdit:focus{border:1px solid #b99a51;}
+        QPushButton{background:#292d2e;border:1px solid #383d3e;border-radius:8px;padding:10px 16px;color:#f2f1ed;font-weight:600;}
+        QPushButton:hover{background:#383b38;border-color:#77704f;}
+        QPushButton:pressed{background:#49412e;}
+        QFrame#contentCard{background:#1a1d1f;border:1px solid #303436;border-radius:12px;}
+        QFrame#contentCard:hover{background:#202426;border-color:#77704f;}
+        QLabel#muted{color:#8f9697;}
+        QLabel#catalogueStatus{color:#a8aead;padding:7px 2px;}
+        QTabWidget::pane{border:1px solid #303436;border-radius:9px;background:#171a1c;}
+        QTabBar::tab{background:#1c2021;color:#aeb3b1;padding:11px 18px;margin-right:4px;border-radius:6px;}
+        QTabBar::tab:selected{background:#373326;color:#e7c879;}
+        QScrollBar:vertical{background:#141718;width:9px;margin:2px;}
+        QScrollBar::handle:vertical{background:#414748;border-radius:4px;min-height:30px;}
         """)
 
     def _section_label(self, text):
@@ -359,7 +370,7 @@ class MainWindow(QMainWindow):
             action = QPushButton("Details")
             action.clicked.connect(lambda checked=False, value=item: self.show_media_details(value))
             box.addWidget(action)
-            grid.addWidget(card, index // 4, index % 4)
+            grid.addWidget(card, index // 3, index % 3)
 
     def show_media_details(self, item):
         if item.get("kind") == "local" and item.get("path_id"):
